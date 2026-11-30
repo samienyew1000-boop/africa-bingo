@@ -497,6 +497,22 @@ function findCanonicalUser(keyOrPhone) {
   const cleaned = cleanPhone(rawKey);
   const withoutZero = phoneWithoutZero(cleaned);
 
+  // Explicit binding for primary admin/owner account (0939292694 <-> 5663531258)
+  if (rawKey === "5663531258" || cleaned === "0939292694" || withoutZero === "939292694" || rawKey === "939292694") {
+    let sam = gameState.users["5663531258"] || gameState.users["0939292694"] || gameState.users["939292694"];
+    if (sam) {
+      sam.id = "5663531258";
+      sam.phone = "0939292694";
+      sam.role = "admin";
+      if (!sam.first_name || sam.first_name.startsWith("Player ")) sam.first_name = "sam";
+      if (!sam.name || sam.name.startsWith("Player ")) sam.name = "sam";
+      gameState.users["5663531258"] = sam;
+      gameState.users["0939292694"] = sam;
+      gameState.users["939292694"] = sam;
+      return linkAndMergeUserAliases(sam);
+    }
+  }
+
   // 1. Direct hit in gameState.users
   let u = gameState.users[rawKey] ||
           (cleaned ? gameState.users[cleaned] : null) ||
@@ -565,6 +581,13 @@ function setUnifiedUserBalance(user, newBalance) {
 
 function unifyAllUserAccounts() {
   if (!gameState.users) gameState.users = {};
+
+  // Ensure owner account 5663531258 is explicitly bound to phone 0939292694
+  if (gameState.users["5663531258"]) {
+    gameState.users["5663531258"].phone = "0939292694";
+    gameState.users["5663531258"].role = "admin";
+  }
+
   const byPhone = {};
 
   for (const [k, u] of Object.entries(gameState.users)) {
@@ -2806,7 +2829,14 @@ const server = http.createServer(async (req, res) => {
     // 11. Rooms & Settings
     if (pathname === "/api/rooms") {
       const rList = ACTIVE_ROOM_ORDER.map((id) => activeRooms[id]?.getState()).filter(Boolean);
-      return sendJson(res, { rooms: rList, settings: gameState.settings });
+      const canonical = (user.phone ? findCanonicalUser(user.phone) : null) || findCanonicalUser(user.id);
+      const userSummary = canonical ? {
+        id: String(canonical.id),
+        balance: Number(canonical.balance || 0),
+        bonus_balance: Number(canonical.bonus_balance || 0),
+        phone: canonical.phone || "",
+      } : null;
+      return sendJson(res, { rooms: rList, settings: gameState.settings, user: userSummary });
     }
     if (pathname === "/api/settings") {
       return sendJson(res, gameState.settings);
@@ -3356,8 +3386,9 @@ async function startTelegramBot() {
             const rawUname = msg.from && msg.from.username ? msg.from.username : "";
             const uname = rawUname.toLowerCase().replace(/^@/, "");
 
-            const userPhone = gameState.users[chatId]?.phone || "";
-            const userName = gameState.users[chatId]?.first_name || firstName;
+            const canonicalUser = findCanonicalUser(chatId);
+            const userPhone = canonicalUser?.phone || (String(chatId) === "5663531258" ? "0939292694" : (gameState.users[chatId]?.phone || ""));
+            const userName = canonicalUser?.first_name || gameState.users[chatId]?.first_name || firstName;
             const cleanedUPhone = cleanPhone(userPhone);
             const isValidPhone = cleanedUPhone && /^0[79]\d{8}$/.test(cleanedUPhone);
             const MAIN_REPLY_KEYBOARD = getMainKeyboard(chatId, userPhone, userName);

@@ -427,6 +427,15 @@ function startServerLobbySync() {
     if (lobbyPollSyncCounter % 3 === 0) {
       syncProfileWithServer();
     }
+    if (data && data.user && typeof data.user.balance === "number") {
+      const serverBal = Number(data.user.balance);
+      if (balance !== serverBal) {
+        balance = serverBal;
+        localStorage.setItem(BALANCE_KEY, String(balance));
+        renderBalance();
+        updateBalancePillDisplay();
+      }
+    }
     if (!data || data.error || !Array.isArray(data.rooms)) return;
     for (const sRoom of data.rooms) {
       const rid = String(sRoom.room_id || sRoom.id);
