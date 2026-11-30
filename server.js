@@ -417,6 +417,228 @@ function cleanPhone(p) {
   return phone;
 }
 
+function phoneWithoutZero(p) {
+  const c = cleanPhone(p);
+  return c && c.startsWith("0") ? c.slice(1) : (c || "");
+}
+
+// ==============================================================================
+// CANONICAL USER UNIFICATION & PERSISTENCE HELPERS
+// ==============================================================================
+
+function linkAndMergeUserAliases(masterUser) {
+  if (!masterUser) return null;
+  const p = cleanPhone(masterUser.phone || masterUser.phone_number);
+  const pWo = phoneWithoutZero(p);
+  const uid = String(masterUser.id || "");
+
+  let highestBal = Number(masterUser.balance || 0);
+  let highestBonus = Number(masterUser.bonus_balance || 0);
+  let bestName = masterUser.first_name || masterUser.name;
+  let bestRole = masterUser.role || "player";
+
+  // Search all matching objects in gameState.users
+  const aliasKeys = new Set();
+  if (uid) aliasKeys.add(uid);
+  if (p) aliasKeys.add(p);
+  if (pWo) aliasKeys.add(pWo);
+
+  for (const [k, u] of Object.entries(gameState.users || {})) {
+    if (!u) continue;
+    const uPhone = cleanPhone(u.phone || u.phone_number);
+    const uId = String(u.id || "");
+    if ((p && uPhone === p) || (uid && uId === uid) || (p && k === p) || (pWo && k === pWo) || (uid && k === uid)) {
+      aliasKeys.add(k);
+      const b = Number(u.balance || 0);
+      if (b > highestBal) highestBal = b;
+      const bBonus = Number(u.bonus_balance || 0);
+      if (bBonus > highestBonus) highestBonus = bBonus;
+      const uName = u.first_name || u.name;
+      if (uName && !String(uName).startsWith("Player ") && !String(uName).startsWith("@")) {
+        bestName = uName;
+      }
+      if (u.role === "admin") {
+        bestRole = "admin";
+      }
+    }
+  }
+
+  // Choose the best canonical ID (prefer real Telegram ID over temporary phone ID)
+  for (const k of aliasKeys) {
+    if (/^\d{8,11}$/.test(k) && !k.startsWith("0") && k.length >= 8 && k !== pWo) {
+      masterUser.id = k;
+      break;
+    }
+  }
+
+  masterUser.balance = Math.max(0, Math.round(highestBal * 100) / 100);
+  masterUser.bonus_balance = Math.max(0, Math.round(highestBonus * 100) / 100);
+  if (p) masterUser.phone = p;
+  if (bestName) {
+    masterUser.first_name = bestName;
+    masterUser.name = bestName;
+  }
+  if (bestRole === "admin") masterUser.role = "admin";
+  masterUser.is_verified = 1;
+
+  // Point all alias keys to the exact same masterUser object
+  for (const k of aliasKeys) {
+    gameState.users[k] = masterUser;
+  }
+
+  return masterUser;
+}
+
+function findCanonicalUser(keyOrPhone) {
+  if (!keyOrPhone) return null;
+  const rawKey = String(keyOrPhone).trim();
+  if (!rawKey) return null;
+
+  const cleaned = cleanPhone(rawKey);
+  const withoutZero = phoneWithoutZero(cleaned);
+
+  // 1. Direct hit in gameState.users
+  let u = gameState.users[rawKey] ||
+          (cleaned ? gameState.users[cleaned] : null) ||
+          (withoutZero ? gameState.users[withoutZero] : null);
+
+  // 2. Scan if not found by direct key
+  if (!u) {
+    const lowerKey = rawKey.toLowerCase().replace(/^@/, "");
+    for (const cand of Object.values(gameState.users || {})) {
+      if (!cand) continue;
+      const cId = String(cand.id || "");
+      const cPhone = cleanPhone(cand.phone || cand.phone_number);
+      const cWo = phoneWithoutZero(cPhone);
+      const cUname = String(cand.username || "").toLowerCase().replace(/^@/, "");
+      if (cId === rawKey ||
+          (cleaned && cPhone === cleaned) ||
+          (withoutZero && cWo === withoutZero) ||
+          (lowerKey && cUname === lowerKey)) {
+        u = cand;
+        break;
+      }
+    }
+  }
+
+  if (u) {
+    return linkAndMergeUserAliases(u);
+  }
+  return null;
+}
+
+function setUnifiedUserBalance(user, newBalance) {
+  if (!user) return;
+  const numBal = Math.max(0, Math.round(Number(newBalance) * 100) / 100);
+  user.balance = numBal;
+  user.updated_at = new Date().toISOString();
+
+  const phone = cleanPhone(user.phone || user.phone_number);
+  const woZero = phoneWithoutZero(phone);
+  const uid = String(user.id || "");
+
+  if (uid) {
+    gameState.users[uid] = user;
+    updateSqliteUserBalance(uid, numBal);
+  }
+  if (phone) {
+    user.phone = phone;
+    gameState.users[phone] = user;
+    updateSqliteUserBalance(phone, numBal);
+  }
+  if (woZero) {
+    gameState.users[woZero] = user;
+    updateSqliteUserBalance(woZero, numBal);
+  }
+
+  // Also ensure any other key in gameState.users matching this phone points to user
+  if (phone) {
+    for (const [k, u] of Object.entries(gameState.users || {})) {
+      if (u && cleanPhone(u.phone) === phone) {
+        gameState.users[k] = user;
+      }
+    }
+  }
+
+  saveGameState();
+}
+
+function unifyAllUserAccounts() {
+  if (!gameState.users) gameState.users = {};
+  const byPhone = {};
+
+  for (const [k, u] of Object.entries(gameState.users)) {
+    if (!u) continue;
+    let p = cleanPhone(u.phone || u.phone_number);
+    if (!p && cleanPhone(k)) {
+      p = cleanPhone(k);
+      u.phone = p;
+    }
+    if (p) {
+      if (!byPhone[p]) byPhone[p] = [];
+      byPhone[p].push({ key: k, user: u });
+    }
+  }
+
+  let mergedAny = false;
+  for (const [phone, group] of Object.entries(byPhone)) {
+    const woZero = phoneWithoutZero(phone);
+    let maxBal = 0;
+    let maxBonus = 0;
+    let bestName = "";
+    let bestRole = "player";
+    let bestId = null;
+
+    for (const item of group) {
+      const u = item.user;
+      const b = Number(u.balance || 0);
+      if (b > maxBal) maxBal = b;
+      const bb = Number(u.bonus_balance || 0);
+      if (bb > maxBonus) maxBonus = bb;
+      const n = u.first_name || u.name;
+      if (n && !String(n).startsWith("Player ") && !String(n).startsWith("@")) {
+        bestName = n;
+      }
+      if (u.role === "admin") bestRole = "admin";
+      const strK = String(item.key);
+      if (/^\d{8,11}$/.test(strK) && !strK.startsWith("0") && strK !== woZero) {
+        bestId = strK;
+      }
+    }
+
+    if (!bestName) {
+      bestName = group[0].user.first_name || group[0].user.name || `Player ${phone.slice(-4)}`;
+    }
+
+    const master = group[0].user;
+    if (bestId) master.id = bestId;
+    master.balance = Math.max(0, Math.round(maxBal * 100) / 100);
+    master.bonus_balance = Math.max(0, Math.round(maxBonus * 100) / 100);
+    master.phone = phone;
+    master.first_name = bestName;
+    master.name = bestName;
+    if (bestRole === "admin") master.role = "admin";
+    master.is_verified = 1;
+
+    for (const item of group) {
+      if (gameState.users[item.key] !== master) {
+        gameState.users[item.key] = master;
+        mergedAny = true;
+      }
+    }
+    if (gameState.users[phone] !== master) {
+      gameState.users[phone] = master;
+      mergedAny = true;
+    }
+    if (woZero && gameState.users[woZero] !== master) {
+      gameState.users[woZero] = master;
+      mergedAny = true;
+    }
+  }
+
+  return mergedAny;
+}
+
 function updateSqliteUserBalance(userId, newBalance) {
   try {
     const { execFile } = require("child_process");
@@ -508,8 +730,11 @@ function syncFromSQLite(force = false) {
         else if (phone.startsWith("9") && phone.length === 9) phone = "0" + phone;
         else if (phone.startsWith("7") && phone.length === 9) phone = "0" + phone;
 
-        if (!gameState.users[uid]) {
-          gameState.users[uid] = {
+        let canonical = findCanonicalUser(uid) || (phone ? findCanonicalUser(phone) : null);
+        const dbBal = Number(r.balance) || 0;
+
+        if (!canonical) {
+          canonical = {
             id: uid,
             phone: phone || null,
             username: uname || uid,
@@ -517,7 +742,7 @@ function syncFromSQLite(force = false) {
             name: fullName,
             password: "",
             avatar: "TG",
-            balance: Number(r.balance) || 0,
+            balance: dbBal,
             bonus_balance: Number(r.bonus_balance) || 0,
             bonus_claimed: Number(r.bonus_claimed) || 1,
             role: r.role || "player",
@@ -526,24 +751,29 @@ function syncFromSQLite(force = false) {
             created_at: r.registered_at || new Date().toISOString(),
             source: "telegram",
           };
+          gameState.users[uid] = canonical;
+          if (phone) {
+            gameState.users[phone] = canonical;
+            gameState.users[phoneWithoutZero(phone)] = canonical;
+          }
           updated = true;
         } else {
-          const dbBal = Number(r.balance) || 0;
-          if (dbBal > Number(gameState.users[uid].balance || 0)) {
-            gameState.users[uid].balance = dbBal;
+          if (dbBal > Number(canonical.balance || 0)) {
+            canonical.balance = dbBal;
             updated = true;
           }
-          if (phone && (!gameState.users[uid].phone || gameState.users[uid].phone === uid)) {
-            gameState.users[uid].phone = phone;
+          if (phone && (!canonical.phone || canonical.phone === uid)) {
+            canonical.phone = phone;
             updated = true;
           }
-          if (!gameState.users[uid].first_name || gameState.users[uid].first_name.startsWith("@")) {
-            if (fullName && !fullName.startsWith("@")) {
-              gameState.users[uid].first_name = fullName;
-              gameState.users[uid].name = fullName;
+          if (!canonical.first_name || canonical.first_name.startsWith("@") || canonical.first_name.startsWith("Player ")) {
+            if (fullName && !fullName.startsWith("@") && !fullName.startsWith("Player ")) {
+              canonical.first_name = fullName;
+              canonical.name = fullName;
               updated = true;
             }
           }
+          linkAndMergeUserAliases(canonical);
         }
       }
     } catch (err) {
@@ -562,10 +792,11 @@ function syncFromSQLite(force = false) {
       const pList = pData.players || [];
       for (const p of pList) {
         const uid = String(p.userId || p.id).replace(/^TG-/, "");
-        if (!gameState.users[uid]) {
-          let phone = String(p.phone || "").trim();
-          if (phone === "N/A" || phone === "—") phone = "";
-          gameState.users[uid] = {
+        let phone = String(p.phone || "").trim();
+        if (phone === "N/A" || phone === "—") phone = "";
+        let canonical = findCanonicalUser(uid) || (phone ? findCanonicalUser(phone) : null);
+        if (!canonical) {
+          canonical = {
             id: uid,
             phone: phone || null,
             username: String(p.username || "").replace(/^@/, ""),
@@ -582,19 +813,34 @@ function syncFromSQLite(force = false) {
             created_at: new Date().toISOString(),
             source: "telegram",
           };
+          gameState.users[uid] = canonical;
+          if (phone) {
+            gameState.users[phone] = canonical;
+            gameState.users[phoneWithoutZero(phone)] = canonical;
+          }
           updated = true;
+        } else {
+          if (Number(p.balance) > Number(canonical.balance || 0)) {
+            canonical.balance = Number(p.balance);
+            updated = true;
+          }
+          linkAndMergeUserAliases(canonical);
         }
       }
     } catch (e) {}
   }
 
+  const merged = unifyAllUserAccounts();
+  if (merged) updated = true;
+
   if (updated) {
     saveGameState();
-    console.log(`[STATE] Synchronized users from external DB/JSON. Total users: ${Object.keys(gameState.users).length}`);
+    console.log(`[STATE] Synchronized and unified users. Total keys: ${Object.keys(gameState.users).length}`);
   }
 }
 
 loadGameState();
+unifyAllUserAccounts();
 syncFromSQLite(true);
 
 // Load 5000 bingo cards from card number.json
@@ -968,19 +1214,26 @@ class LiveBingoRoom {
       }
     }
 
-    if (!gameState.users[user.id]) {
+    let uRecord = findCanonicalUser(user.id);
+    if (!uRecord && user.phone) uRecord = findCanonicalUser(user.phone);
+    if (!uRecord) {
       const bonus = Number(gameState.settings?.startingBonus != null && gameState.settings?.startingBonusEnabled ? gameState.settings.startingBonus : 0);
-      gameState.users[user.id] = {
+      uRecord = {
         id: user.id,
         username: user.username,
         first_name: user.name,
-        phone: "",
-        contactShared: false,
+        phone: user.phone || "",
+        contactShared: Boolean(user.phone),
         balance: bonus,
         role: ADMIN_IDS.includes(String(user.id)) ? "admin" : "player",
         status: "active",
         createdAt: new Date().toISOString(),
       };
+      gameState.users[user.id] = uRecord;
+      if (uRecord.phone) {
+        gameState.users[cleanPhone(uRecord.phone)] = uRecord;
+        gameState.users[phoneWithoutZero(uRecord.phone)] = uRecord;
+      }
       saveGameState();
     }
 
@@ -988,16 +1241,13 @@ class LiveBingoRoom {
     const oldCards = existingPlayer ? (existingPlayer.card_ids || []) : [];
     const costDelta = (cleanCardIds.length - oldCards.length) * this.stake;
 
-    const uRecord = gameState.users[user.id];
     const currentBal = Number(uRecord?.balance || 0);
     if (costDelta > 0 && currentBal < costDelta) {
       return { error: "Insufficient balance" };
     }
 
     if (uRecord && costDelta !== 0) {
-      uRecord.balance = Math.max(0, currentBal - costDelta);
-      saveGameState();
-      updateSqliteUserBalance(user.id, uRecord.balance);
+      setUnifiedUserBalance(uRecord, Math.max(0, currentBal - costDelta));
     }
 
     if (existingPlayer) {
@@ -1030,11 +1280,9 @@ class LiveBingoRoom {
       const p = this.players[idx];
       if (this.status !== "live" && this.status !== "ended") {
         const refund = (p.card_ids?.length || 0) * this.stake;
-        const uRecord = gameState.users[userId];
+        const uRecord = findCanonicalUser(userId);
         if (uRecord && refund > 0) {
-          uRecord.balance = (uRecord.balance || 0) + refund;
-          saveGameState();
-          updateSqliteUserBalance(userId, uRecord.balance);
+          setUnifiedUserBalance(uRecord, (Number(uRecord.balance) || 0) + refund);
         }
       }
       this.players.splice(idx, 1);
@@ -1264,20 +1512,11 @@ class LiveBingoRoom {
 
       if (!uObj.isBot) {
         totalCredited += playerPrize;
-        let u = gameState.users[uid];
-        if (!u) {
-          for (const [k, v] of Object.entries(gameState.users || {})) {
-            if (v && (String(v.id) === uid || (v.phone && v.phone.endsWith(uid.slice(-9))))) {
-              u = v;
-              break;
-            }
-          }
-        }
+        let u = findCanonicalUser(uid);
         if (u) {
-          u.balance = (u.balance || 0) + playerPrize;
+          const newBal = (Number(u.balance) || 0) + playerPrize;
+          setUnifiedUserBalance(u, newBal);
           u.games = (u.games || 0) + 1;
-          saveGameState();
-          updateSqliteUserBalance(u.id || uid, u.balance);
         }
       }
       winnersDetail.push({
@@ -1464,10 +1703,12 @@ function extractUserFromInitData(initData) {
 function getUserFromHeaders(req, body = null) {
   let urlUid = null;
   let urlUname = null;
+  let urlPhone = null;
   try {
     const parsedUrl = new URL(req.url, "http://127.0.0.1");
     urlUid = parsedUrl.searchParams.get("u") || parsedUrl.searchParams.get("user_id") || parsedUrl.searchParams.get("tg_user_id");
-    urlUname = parsedUrl.searchParams.get("username") || parsedUrl.searchParams.get("phone");
+    urlUname = parsedUrl.searchParams.get("username");
+    urlPhone = parsedUrl.searchParams.get("phone");
   } catch (_) {}
 
   const initUser = extractUserFromInitData(req.headers["x-telegram-init-data"]);
@@ -1479,9 +1720,17 @@ function getUserFromHeaders(req, body = null) {
     ? urlUid
     : ((initUid && String(rawUid).startsWith("9") && !gameState.users[rawUid]) ? initUid : (initUid || rawUid));
 
-  const uname = (body && body.username) || urlUname || (initUser && initUser.username) || req.headers["x-telegram-user-name"] || req.headers["x-mobile-phone"] || "";
-  const name = (initUser && (initUser.first_name || initUser.name)) || (uname ? (uname.startsWith("09") || uname.startsWith("+") || uname.startsWith("07") ? uname : `@${uname}`) : (uid !== "LB-PLAYER" ? `Player ${String(uid).slice(-4)}` : "Mega Player"));
-  return { id: uid, username: uname, name };
+  const rawPhone = urlPhone || (body && body.phone) || req.headers["x-mobile-phone"] || "";
+  const phone = cleanPhone(decodeURIComponent(String(rawPhone || "")));
+
+  const canonical = findCanonicalUser(uid) || (phone ? findCanonicalUser(phone) : null);
+  const resolvedId = canonical ? String(canonical.id) : String(uid);
+
+  const uname = (body && body.username) || urlUname || (initUser && initUser.username) || (canonical && canonical.username) || req.headers["x-telegram-user-name"] || "";
+  const name = (initUser && (initUser.first_name || initUser.name)) ||
+               (canonical && (canonical.first_name || canonical.name)) ||
+               (uname ? (uname.startsWith("09") || uname.startsWith("+") || uname.startsWith("07") ? uname : `@${uname}`) : (resolvedId !== "LB-PLAYER" ? `Player ${resolvedId.slice(-4)}` : "Mega Player"));
+  return { id: resolvedId, username: uname, name, phone: canonical?.phone || phone || "" };
 }
 
 function getReportsData(range = "last7days") {
@@ -1776,14 +2025,18 @@ const server = http.createServer(async (req, res) => {
 
     // 1. Get or create current user profile
     if (pathname === "/api/me") {
+      const headerPhone = cleanPhone(req.headers["x-mobile-phone"] || user.phone || "");
+      let targetUser = findCanonicalUser(user.id) || (headerPhone ? findCanonicalUser(headerPhone) : null);
+
       // Special protection for Admin user
       if (user.id === "admin-1" || (user.username && user.username.toLowerCase() === "admin")) {
-        if (!gameState.users["admin-1"]) {
-          gameState.users["admin-1"] = {
+        if (!targetUser) targetUser = gameState.users["admin-1"];
+        if (!targetUser) {
+          targetUser = {
             id: "admin-1",
             username: "admin",
-            phone: "admin",
-            first_name: "Admin",
+            phone: "0941434534",
+            first_name: "Admin Mega",
             role: "admin",
             balance: 200,
             bonus_balance: 0,
@@ -1791,33 +2044,48 @@ const server = http.createServer(async (req, res) => {
             is_verified: 1,
             created_at: new Date().toISOString(),
           };
+          gameState.users["admin-1"] = targetUser;
           saveGameState();
         } else {
-          gameState.users["admin-1"].role = "admin";
-          if (typeof gameState.users["admin-1"].balance !== "number") {
-            gameState.users["admin-1"].balance = 200;
+          targetUser.role = "admin";
+          if (typeof targetUser.balance !== "number") {
+            targetUser.balance = 200;
             saveGameState();
           }
         }
-        return sendJson(res, gameState.users["admin-1"]);
+        return sendJson(res, targetUser);
       }
 
-      if (!gameState.users[user.id]) {
+      if (!targetUser) {
         const bonus = Number(gameState.settings?.startingBonus != null && gameState.settings?.startingBonusEnabled ? gameState.settings.startingBonus : 0);
-        gameState.users[user.id] = {
+        targetUser = {
           id: user.id,
           username: user.username,
           first_name: user.name,
+          phone: headerPhone || "",
           balance: bonus,
           bonus_balance: bonus,
           bonus_claimed: bonus > 0 ? 1 : 0,
-          role: "player",
+          role: ADMIN_IDS.includes(String(user.id)) ? "admin" : "player",
           is_verified: 1,
           created_at: new Date().toISOString(),
         };
+        gameState.users[user.id] = targetUser;
+        if (targetUser.phone) {
+          gameState.users[targetUser.phone] = targetUser;
+          gameState.users[phoneWithoutZero(targetUser.phone)] = targetUser;
+        }
         saveGameState();
+      } else {
+        gameState.users[user.id] = targetUser;
+        if (headerPhone && !targetUser.phone) {
+          targetUser.phone = headerPhone;
+          gameState.users[headerPhone] = targetUser;
+          gameState.users[phoneWithoutZero(headerPhone)] = targetUser;
+          saveGameState();
+        }
       }
-      return sendJson(res, gameState.users[user.id]);
+      return sendJson(res, targetUser);
     }
 
     // 1b. Mobile App Registration
@@ -2182,16 +2450,9 @@ const server = http.createServer(async (req, res) => {
       }
 
       // Find user in gameState
-      let targetUser = gameState.users[activeUser.id];
+      let targetUser = findCanonicalUser(activeUser.id) || (phone ? findCanonicalUser(phone) : null);
       if (!targetUser && body.user_id) {
-        targetUser = gameState.users[body.user_id];
-      }
-      if (!targetUser) {
-        targetUser = Object.values(gameState.users).find(
-          (u) => (u.id && (String(u.id) === String(activeUser.id) || (body.user_id && String(u.id) === String(body.user_id)))) ||
-                 (phone && u.phone && cleanPhone(u.phone) === phone) ||
-                 (activeUser.username && u.username && u.username.toLowerCase() === activeUser.username.toLowerCase())
-        );
+        targetUser = findCanonicalUser(body.user_id);
       }
 
       if (targetUser && (Number(targetUser.balance) || 0) < amount) {
@@ -2204,13 +2465,7 @@ const server = http.createServer(async (req, res) => {
 
       // Deduct from player balance immediately upon request
       if (targetUser) {
-        targetUser.balance = Math.max(0, (Number(targetUser.balance) || 0) - amount);
-        targetUser.updated_at = new Date().toISOString();
-        updateSqliteUserBalance(targetUser.id, targetUser.balance);
-        if (targetUser.phone) updateSqliteUserBalance(targetUser.phone, targetUser.balance);
-        if (activeUser.id && gameState.users[activeUser.id]) {
-          gameState.users[activeUser.id].balance = targetUser.balance;
-        }
+        setUnifiedUserBalance(targetUser, Math.max(0, (Number(targetUser.balance) || 0) - amount));
       }
 
       const txId = `WTH-${Date.now().toString().slice(-6)}-${Math.floor(Math.random() * 900 + 100)}`;
@@ -2262,36 +2517,41 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, { ok: false, error: "ትክክለኛ የኢትዮጵያ ስልክ ቁጥር ያስገቡ (09... ወይም 07...)" }, 400);
       }
 
-      let targetUser = uid ? gameState.users[uid] : null;
-      if (!targetUser && uid) {
-        targetUser = Object.values(gameState.users).find((u) => String(u.id) === uid);
-      }
+      let targetUser = uid ? findCanonicalUser(uid) : null;
+      let phoneUser = findCanonicalUser(cleaned);
 
-      if (targetUser) {
-        targetUser.phone = cleaned;
-        targetUser.is_verified = 1;
-        targetUser.updated_at = new Date().toISOString();
-        updateSqliteUserBalance(targetUser.id, targetUser.balance || 0);
-        updateSqliteUserBalance(cleaned, targetUser.balance || 0);
-      } else if (uid) {
+      if (targetUser && phoneUser && targetUser !== phoneUser) {
+        const mergedBal = Math.max(Number(targetUser.balance || 0), Number(phoneUser.balance || 0));
+        const mergedBonus = Math.max(Number(targetUser.bonus_balance || 0), Number(phoneUser.bonus_balance || 0));
+        targetUser.balance = mergedBal;
+        targetUser.bonus_balance = mergedBonus;
+        if (!targetUser.first_name || targetUser.first_name.startsWith("Player ")) {
+          if (phoneUser.first_name && !phoneUser.first_name.startsWith("Player ")) {
+            targetUser.first_name = phoneUser.first_name;
+            targetUser.name = phoneUser.first_name;
+          }
+        }
+        if (phoneUser.role === "admin") targetUser.role = "admin";
+      } else if (!targetUser && phoneUser) {
+        targetUser = phoneUser;
+        if (uid) targetUser.id = uid;
+      } else if (!targetUser) {
         targetUser = {
-          id: uid,
-          username: body.username || `Player_${uid.slice(-4)}`,
+          id: uid || cleaned,
+          username: body.username || `Player_${(uid || cleaned).slice(-4)}`,
           first_name: body.first_name || "Player",
           phone: cleaned,
           balance: 0,
           created_at: new Date().toISOString(),
           is_verified: 1,
         };
-        gameState.users[uid] = targetUser;
-        updateSqliteUserBalance(uid, 0);
-        updateSqliteUserBalance(cleaned, 0);
       }
-      saveGameState();
+
+      targetUser.phone = cleaned;
+      targetUser.is_verified = 1;
+      setUnifiedUserBalance(targetUser, targetUser.balance);
       return sendJson(res, { ok: true, phone: cleaned, user: targetUser });
     }
-
-
 
     // 4. Admin Overview (Live feed of rooms, transactions, players, settings, reports)
     if (pathname === "/api/admin/overview") {
@@ -2301,7 +2561,18 @@ const server = http.createServer(async (req, res) => {
         .filter((t) => t.status === "approved" || t.status === "completed")
         .reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
 
-      const usersList = Object.values(gameState.users);
+      const seenCanonical = new Set();
+      const usersList = [];
+      for (const u of Object.values(gameState.users || {})) {
+        if (!u) continue;
+        const canonical = findCanonicalUser(u.id) || u;
+        const identityKey = cleanPhone(canonical.phone) || String(canonical.id);
+        if (!seenCanonical.has(identityKey)) {
+          seenCanonical.add(identityKey);
+          usersList.push(canonical);
+        }
+      }
+
       usersList.sort((a, b) => {
         const aScore = (a.phone ? 2 : 0) + (a.password ? 1 : 0) + (a.source === "telegram" ? 1 : 0);
         const bScore = (b.phone ? 2 : 0) + (b.password ? 1 : 0) + (b.source === "telegram" ? 1 : 0);
@@ -2364,61 +2635,7 @@ const server = http.createServer(async (req, res) => {
         // Find target user with flexible matching
         const cleanTxPhone = cleanPhone(tx.phone);
         const txUid = tx.user_id ? String(tx.user_id).trim() : "";
-        let targetUser = txUid ? gameState.users[txUid] : null;
-
-        if (!targetUser && txUid) {
-          targetUser = Object.values(gameState.users).find((u) => String(u.id) === txUid);
-        }
-        if (!targetUser && cleanTxPhone) {
-          targetUser = Object.values(gameState.users).find((u) => u.phone && cleanPhone(u.phone) === cleanTxPhone);
-        }
-        if (!targetUser && tx.playerId) {
-          const pidDigits = String(tx.playerId).replace(/\D/g, "");
-          if (pidDigits) {
-            targetUser = Object.values(gameState.users).find((u) => String(u.id).endsWith(pidDigits));
-          }
-        }
-        if (!targetUser && tx.player) {
-          const normPlayer = String(tx.player).toLowerCase().replace(/^@/, "").trim();
-          targetUser = Object.values(gameState.users).find((u) => {
-            const uName = String(u.name || "").toLowerCase().replace(/^@/, "").trim();
-            const uFname = String(u.first_name || "").toLowerCase().replace(/^@/, "").trim();
-            const uUname = String(u.username || "").toLowerCase().replace(/^@/, "").trim();
-            return (uName && uName === normPlayer) || (uFname && uFname === normPlayer) || (uUname && uUname === normPlayer);
-          });
-        }
-
-        // Check SQLite if user not found in memory
-        if (!targetUser) {
-          try {
-            const { execSync } = require("child_process");
-            const pyExec = process.platform === "win32" ? "python" : "python3";
-            const helperPath = path.join(__dirname, "data", "mega_bingo.db").replace(/\\/g, "/");
-            const safeId = (txUid || "").replace(/[^a-zA-Z0-9_\-+]/g, "");
-            const safePhone = (cleanTxPhone || "").replace(/[^0-9]/g, "");
-            const safeCheck = `${pyExec} -c "import sqlite3, json; conn = sqlite3.connect('${helperPath}'); conn.row_factory = sqlite3.Row; c = conn.cursor(); r = c.execute('SELECT * FROM users WHERE id = ? OR phone_number = ? OR phone_number LIKE ?', ('${safeId}', '${safePhone}', '%${safePhone.slice(-9)}')).fetchone(); print(json.dumps(dict(r) if r else None))"`;
-            const out = execSync(safeCheck, { encoding: "utf-8", timeout: 3000 });
-            const dbU = JSON.parse(out);
-            if (dbU) {
-              const uid = String(dbU.id);
-              gameState.users[uid] = {
-                id: uid,
-                username: dbU.username || uid,
-                phone: dbU.phone_number || cleanTxPhone || null,
-                first_name: dbU.first_name || tx.player || `Player ${uid.slice(-4)}`,
-                name: dbU.first_name || tx.player || `Player ${uid.slice(-4)}`,
-                balance: Number(dbU.balance) || 0,
-                bonus_balance: Number(dbU.bonus_balance) || 0,
-                bonus_claimed: 1,
-                role: dbU.role || "player",
-                status: dbU.status || "active",
-                created_at: dbU.registered_at || new Date().toISOString(),
-                source: "sqlite",
-              };
-              targetUser = gameState.users[uid];
-            }
-          } catch (e) {}
-        }
+        let targetUser = findCanonicalUser(txUid) || (cleanTxPhone ? findCanonicalUser(cleanTxPhone) : null);
 
         // If STILL not found, auto-create user record so balance is NEVER lost!
         if (!targetUser) {
@@ -2440,6 +2657,10 @@ const server = http.createServer(async (req, res) => {
             source: "deposit",
           };
           gameState.users[finalUid] = targetUser;
+          if (finalPhone) {
+            gameState.users[finalPhone] = targetUser;
+            gameState.users[phoneWithoutZero(finalPhone)] = targetUser;
+          }
           console.log(`[APPROVE] Created missing user record for ${finalUid} (${finalName})`);
         }
 
@@ -2447,13 +2668,7 @@ const server = http.createServer(async (req, res) => {
         if (action === "approve" && tx.type === "deposit") {
           const bonus = tx.amount >= 100 ? Math.floor(tx.amount * 0.2) : 0;
           const totalCredit = tx.amount + bonus;
-          targetUser.balance = (Number(targetUser.balance) || 0) + totalCredit;
-          targetUser.updated_at = new Date().toISOString();
-          saveGameState();
-          updateSqliteUserBalance(targetUser.id, targetUser.balance);
-          if (targetUser.phone) {
-            updateSqliteUserBalance(targetUser.phone, targetUser.balance);
-          }
+          setUnifiedUserBalance(targetUser, (Number(targetUser.balance) || 0) + totalCredit);
           updateSqliteTransactionStatus(txId, "approved");
 
           console.log(`[DEPOSIT APPROVED] tx=${txId}, amount=${tx.amount}, bonus=${bonus}, totalCredit=${totalCredit}, targetUser=${targetUser.id} (${targetUser.name}), newBalance=${targetUser.balance}`);
@@ -2472,9 +2687,7 @@ const server = http.createServer(async (req, res) => {
         if (action === "approve" && tx.type === "withdraw") {
           if (!tx.deducted) {
             if (targetUser) {
-              targetUser.balance = Math.max(0, (Number(targetUser.balance) || 0) - tx.amount);
-              targetUser.updated_at = new Date().toISOString();
-              updateSqliteUserBalance(targetUser.id, targetUser.balance);
+              setUnifiedUserBalance(targetUser, Math.max(0, (Number(targetUser.balance) || 0) - tx.amount));
             }
             tx.deducted = true;
           }
@@ -2493,9 +2706,7 @@ const server = http.createServer(async (req, res) => {
         if (action === "reject" && tx.type === "withdraw") {
           if (tx.deducted || tx.heldFromBalance) {
             if (targetUser) {
-              targetUser.balance = (Number(targetUser.balance) || 0) + tx.amount;
-              targetUser.updated_at = new Date().toISOString();
-              updateSqliteUserBalance(targetUser.id, targetUser.balance);
+              setUnifiedUserBalance(targetUser, (Number(targetUser.balance) || 0) + tx.amount);
             }
             tx.deducted = false;
             tx.refunded = true;
@@ -2601,20 +2812,17 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, { error: "Missing user_id" }, 400);
       }
 
-      let targetUser = gameState.users[searchKey];
-      if (!targetUser) {
-        targetUser = Object.values(gameState.users).find(
-          (u) => (u.id && String(u.id) === searchKey) ||
-                 (u.phone && (u.phone === searchKey || u.phone.replace(/^0/, "") === searchKey.replace(/^0/, ""))) ||
-                 (u.username && u.username.toLowerCase() === searchKey.toLowerCase())
-        );
+      let targetUser = findCanonicalUser(searchKey);
+      if (!targetUser && body.phone) {
+        targetUser = findCanonicalUser(body.phone);
       }
 
       if (!targetUser) {
+        const cleanedPhone = cleanPhone(searchKey) || cleanPhone(body.phone);
         targetUser = {
           id: searchKey,
           username: body.username || searchKey,
-          phone: body.phone || searchKey,
+          phone: cleanedPhone || searchKey,
           first_name: body.first_name || ('Player ' + searchKey.slice(-4)),
           balance: 0,
           bonus_balance: 0,
@@ -2625,11 +2833,19 @@ const server = http.createServer(async (req, res) => {
           created_at: new Date().toISOString(),
         };
         gameState.users[searchKey] = targetUser;
+        if (cleanedPhone) {
+          gameState.users[cleanedPhone] = targetUser;
+          gameState.users[phoneWithoutZero(cleanedPhone)] = targetUser;
+        }
       }
 
       if (body.phone !== undefined) {
         const cleaned = cleanPhone(body.phone);
-        targetUser.phone = cleaned || String(body.phone).trim();
+        if (cleaned) {
+          targetUser.phone = cleaned;
+          gameState.users[cleaned] = targetUser;
+          gameState.users[phoneWithoutZero(cleaned)] = targetUser;
+        }
       }
 
       const actionAmt = Number(body.amount);
@@ -2640,9 +2856,7 @@ const server = http.createServer(async (req, res) => {
       if ((isDeposit || isWithdraw) && !isNaN(actionAmt) && actionAmt > 0) {
         const prevBal = Number(targetUser.balance || 0);
         const newBal = isDeposit ? (prevBal + actionAmt) : Math.max(0, prevBal - actionAmt);
-        targetUser.balance = Math.round(newBal * 100) / 100;
-        updateSqliteUserBalance(targetUser.id, targetUser.balance);
-        if (targetUser.phone) updateSqliteUserBalance(targetUser.phone, targetUser.balance);
+        setUnifiedUserBalance(targetUser, newBal);
 
         const nowTs = Date.now();
         const txId = `${isDeposit ? "DEP" : "WTH"}-${nowTs.toString().slice(-6)}-${Math.floor(Math.random() * 900 + 100)}`;
@@ -2685,9 +2899,7 @@ const server = http.createServer(async (req, res) => {
           }).catch(() => {});
         }
       } else if (body.balance !== undefined && !isNaN(Number(body.balance))) {
-        targetUser.balance = Math.max(0, Math.round(Number(body.balance) * 100) / 100);
-        updateSqliteUserBalance(targetUser.id, targetUser.balance);
-        if (targetUser.phone) updateSqliteUserBalance(targetUser.phone, targetUser.balance);
+        setUnifiedUserBalance(targetUser, Number(body.balance));
       }
       if (body.bonus_balance !== undefined && !isNaN(Number(body.bonus_balance))) {
         targetUser.bonus_balance = Math.max(0, Math.round(Number(body.bonus_balance) * 100) / 100);
@@ -3184,8 +3396,20 @@ async function startTelegramBot() {
             // Handle shared contact registration
             if (msg && msg.contact && msg.contact.phone_number) {
               const phone = cleanPhone(msg.contact.phone_number);
-              if (!gameState.users[chatId]) {
-                gameState.users[chatId] = {
+              let curUser = findCanonicalUser(chatId);
+              let phoneUser = findCanonicalUser(phone);
+
+              if (curUser && phoneUser && curUser !== phoneUser) {
+                const mergedBal = Math.max(Number(curUser.balance || 0), Number(phoneUser.balance || 0));
+                const mergedBonus = Math.max(Number(curUser.bonus_balance || 0), Number(phoneUser.bonus_balance || 0));
+                curUser.balance = mergedBal;
+                curUser.bonus_balance = mergedBonus;
+                if (phoneUser.role === "admin") curUser.role = "admin";
+              } else if (!curUser && phoneUser) {
+                curUser = phoneUser;
+                curUser.id = String(chatId);
+              } else if (!curUser) {
+                curUser = {
                   id: String(chatId),
                   username: rawUname || uname,
                   first_name: firstName,
@@ -3195,14 +3419,11 @@ async function startTelegramBot() {
                   source: "telegram",
                   is_verified: 1,
                 };
-              } else {
-                gameState.users[chatId].phone = phone;
-                gameState.users[chatId].is_verified = 1;
               }
-              saveGameState();
-              updateSqliteUserBalance(chatId, gameState.users[chatId].balance);
-              if (phone) updateSqliteUserBalance(phone, gameState.users[chatId].balance);
-              const uBal = Number(gameState.users[chatId]?.balance != null ? gameState.users[chatId].balance : 0);
+              curUser.phone = phone;
+              curUser.is_verified = 1;
+              setUnifiedUserBalance(curUser, curUser.balance);
+              const uBal = Number(curUser.balance != null ? curUser.balance : 0);
               const updatedKb = getMainKeyboard(chatId, phone, firstName);
 
               // Update Telegram bottom menu button now that phone is registered!
@@ -3229,8 +3450,20 @@ async function startTelegramBot() {
             // Handle direct phone number text in chat (e.g. 0911..., 07..., +251...)
             const directPhone = cleanPhone(text);
             if (/^0[79]\d{8}$/.test(directPhone) && !text.startsWith("/") && botUserStates[chatId]?.step !== "deposit_amount" && botUserStates[chatId]?.step !== "withdraw_amount" && botUserStates[chatId]?.step !== "withdraw_phone") {
-              if (!gameState.users[chatId]) {
-                gameState.users[chatId] = {
+              let curUser = findCanonicalUser(chatId);
+              let phoneUser = findCanonicalUser(directPhone);
+
+              if (curUser && phoneUser && curUser !== phoneUser) {
+                const mergedBal = Math.max(Number(curUser.balance || 0), Number(phoneUser.balance || 0));
+                const mergedBonus = Math.max(Number(curUser.bonus_balance || 0), Number(phoneUser.bonus_balance || 0));
+                curUser.balance = mergedBal;
+                curUser.bonus_balance = mergedBonus;
+                if (phoneUser.role === "admin") curUser.role = "admin";
+              } else if (!curUser && phoneUser) {
+                curUser = phoneUser;
+                curUser.id = String(chatId);
+              } else if (!curUser) {
+                curUser = {
                   id: String(chatId),
                   username: rawUname || uname,
                   first_name: firstName,
@@ -3240,14 +3473,11 @@ async function startTelegramBot() {
                   source: "telegram",
                   is_verified: 1,
                 };
-              } else {
-                gameState.users[chatId].phone = directPhone;
-                gameState.users[chatId].is_verified = 1;
               }
-              saveGameState();
-              updateSqliteUserBalance(chatId, gameState.users[chatId].balance);
-              if (directPhone) updateSqliteUserBalance(directPhone, gameState.users[chatId].balance);
-              const uBal = Number(gameState.users[chatId]?.balance != null ? gameState.users[chatId].balance : 0);
+              curUser.phone = directPhone;
+              curUser.is_verified = 1;
+              setUnifiedUserBalance(curUser, curUser.balance);
+              const uBal = Number(curUser.balance != null ? curUser.balance : 0);
               const updatedKb = getMainKeyboard(chatId, directPhone, firstName);
 
               // Update Telegram bottom menu button now that phone is registered!
@@ -3299,7 +3529,7 @@ async function startTelegramBot() {
             }
 
             if (text.startsWith("/start") || text.toLowerCase() === "play" || text === "🎮 Play Game") {
-              let userRecord = gameState.users[chatId];
+              let userRecord = findCanonicalUser(chatId);
               if (!userRecord) {
                 userRecord = {
                   id: String(chatId),
@@ -3344,11 +3574,7 @@ async function startTelegramBot() {
                 reply_markup: MAIN_REPLY_KEYBOARD,
               });
             } else if (text.includes("Withdraw") || text.includes("ማውጣት") || text === "/withdraw") {
-              const strChatId = String(chatId);
-              let curUser = gameState.users[strChatId];
-              if (!curUser) {
-                curUser = Object.values(gameState.users).find(u => String(u.id) === strChatId || (u.username && u.username.toLowerCase() === (uname || "").toLowerCase()));
-              }
+              const curUser = findCanonicalUser(chatId);
               const curBal = Number(curUser?.balance != null ? curUser.balance : 0);
 
               if (curBal < 50) {
@@ -3372,11 +3598,12 @@ async function startTelegramBot() {
                 });
               }
             } else if (text.includes("Balance") || text.includes("ሂሳብ") || text === "/balance") {
-              const curUser = gameState.users[chatId] || {};
-              const curBal = Number(curUser.balance != null ? curUser.balance : 0);
+              const curUser = findCanonicalUser(chatId);
+              const curBal = Number(curUser?.balance != null ? curUser.balance : 0);
+              const displayName = curUser?.first_name || firstName;
               await telegramApi("sendMessage", {
                 chat_id: chatId,
-                text: `💳 *የሂሳብዎ ቀሪ (Your Balance)*\n\n👤 *ተጠቃሚ:* ${firstName}\n💰 *የዋና ሂሳብ ቀሪ:* \`${curBal}\` ETB\n\n🎲 ለመጫወት ከታች **🎮 Play Game** የሚለውን ይጫኑ!`,
+                text: `💳 *የሂሳብዎ ቀሪ (Your Balance)*\n\n👤 *ተጠቃሚ:* ${displayName}\n💰 *የዋና ሂሳብ ቀሪ:* \`${curBal}\` ETB\n\n🎲 ለመጫወት ከታች **🎮 Play Game** የሚለውን ይጫኑ!`,
                 parse_mode: "Markdown",
                 reply_markup: MAIN_REPLY_KEYBOARD,
               });
@@ -3449,11 +3676,7 @@ async function startTelegramBot() {
             } else if (botUserStates[chatId]?.step === "awaiting_withdraw_amount") {
               const amountMatch = text.replace(/,/g, "").trim().match(/^(\d+(?:\.\d+)?)/);
               const wAmount = amountMatch ? parseFloat(amountMatch[1]) : 0;
-              const strChatId = String(chatId);
-              let curUser = gameState.users[strChatId];
-              if (!curUser) {
-                curUser = Object.values(gameState.users).find(u => String(u.id) === strChatId || (u.username && u.username.toLowerCase() === (uname || "").toLowerCase()));
-              }
+              const curUser = findCanonicalUser(chatId);
               const curBal = Number(curUser?.balance != null ? curUser.balance : 0);
 
               if (!wAmount || isNaN(wAmount) || wAmount <= 0) {
@@ -3511,10 +3734,7 @@ async function startTelegramBot() {
               const method = botUserStates[chatId]?.method || (/^1000\d{8,}/.test(phoneInput) ? "CBE Birr" : "Telebirr");
 
               const strChatId = String(chatId);
-              let targetUser = gameState.users[strChatId];
-              if (!targetUser) {
-                targetUser = Object.values(gameState.users).find(u => String(u.id) === strChatId || (u.username && u.username.toLowerCase() === (uname || "").toLowerCase()));
-              }
+              let targetUser = findCanonicalUser(strChatId) || (phoneInput ? findCanonicalUser(phoneInput) : null);
 
               const curBal = Number(targetUser?.balance != null ? targetUser.balance : 0);
               if (curBal < wAmount) {
@@ -3527,11 +3747,7 @@ async function startTelegramBot() {
                 delete botUserStates[chatId];
               } else {
                 if (targetUser) {
-                  targetUser.balance = Math.max(0, curBal - wAmount);
-                  targetUser.updated_at = new Date().toISOString();
-                  saveGameState();
-                  updateSqliteUserBalance(targetUser.id, targetUser.balance);
-                  if (targetUser.phone) updateSqliteUserBalance(targetUser.phone, targetUser.balance);
+                  setUnifiedUserBalance(targetUser, Math.max(0, curBal - wAmount));
                 }
 
                 const txId = `WTH-${Date.now().toString().slice(-6)}-${Math.floor(Math.random() * 900 + 100)}`;

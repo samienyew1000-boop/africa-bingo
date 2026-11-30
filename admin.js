@@ -1374,7 +1374,40 @@ function syncPlayersFromOverview(data) {
     : (Array.isArray(data.users) && data.users.length > 0 ? data.users : []);
 
   if (playerList.length > 0) {
-    state.players = playerList.map((u) => {
+    // Deduplicate by clean phone number or ID
+    const byIdentity = new Map();
+    for (const u of playerList) {
+      if (!u) continue;
+      let rawPhone = String(u.phone || u.phone_number || "").trim();
+      let pClean = "";
+      if (rawPhone) {
+        let p = rawPhone.replace(/[\s\-()]+/g, "");
+        if (p.startsWith("+251")) p = "0" + p.slice(4);
+        else if (p.startsWith("251")) p = "0" + p.slice(3);
+        else if ((p.startsWith("9") || p.startsWith("7")) && p.length === 9) p = "0" + p;
+        if (/^0[79]\d{8}$/.test(p)) pClean = p;
+      }
+      if (!pClean && u.username && /^0?[79]\d{8}$/.test(u.username)) {
+        pClean = u.username.length === 9 ? "0" + u.username : u.username;
+      }
+
+      const key = pClean || String(u.id);
+      const curBal = Number(u.balance) || 0;
+      if (!byIdentity.has(key)) {
+        byIdentity.set(key, { ...u, balance: curBal, phone: pClean || rawPhone });
+      } else {
+        const existing = byIdentity.get(key);
+        if (curBal > existing.balance) existing.balance = curBal;
+        if (!existing.phone && (pClean || rawPhone)) existing.phone = pClean || rawPhone;
+        const curName = u.first_name || u.name;
+        if (curName && !String(curName).startsWith("Player ") && !String(curName).startsWith("@")) {
+          existing.first_name = curName;
+          existing.name = curName;
+        }
+      }
+    }
+
+    state.players = Array.from(byIdentity.values()).map((u) => {
       let rawPhone = String(u.phone || u.phone_number || "").trim();
       // If rawPhone equals Telegram chat ID and is not an Ethiopian mobile phone, clear it
       if (rawPhone && rawPhone === String(u.id)) {
