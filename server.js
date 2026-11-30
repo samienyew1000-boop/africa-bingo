@@ -1723,7 +1723,7 @@ function getUserFromHeaders(req, body = null) {
   const rawPhone = urlPhone || (body && body.phone) || req.headers["x-mobile-phone"] || "";
   const phone = cleanPhone(decodeURIComponent(String(rawPhone || "")));
 
-  const canonical = findCanonicalUser(uid) || (phone ? findCanonicalUser(phone) : null);
+  const canonical = (phone ? findCanonicalUser(phone) : null) || findCanonicalUser(uid);
   const resolvedId = canonical ? String(canonical.id) : String(uid);
 
   const uname = (body && body.username) || urlUname || (initUser && initUser.username) || (canonical && canonical.username) || req.headers["x-telegram-user-name"] || "";
@@ -2026,7 +2026,21 @@ const server = http.createServer(async (req, res) => {
     // 1. Get or create current user profile
     if (pathname === "/api/me") {
       const headerPhone = cleanPhone(req.headers["x-mobile-phone"] || user.phone || "");
-      let targetUser = findCanonicalUser(user.id) || (headerPhone ? findCanonicalUser(headerPhone) : null);
+      let targetUser = findCanonicalUser(user.id);
+      let phoneUser = headerPhone ? findCanonicalUser(headerPhone) : null;
+
+      if (targetUser && phoneUser && targetUser !== phoneUser) {
+        const mergedBal = Math.max(Number(targetUser.balance || 0), Number(phoneUser.balance || 0));
+        const mergedBonus = Math.max(Number(targetUser.bonus_balance || 0), Number(phoneUser.bonus_balance || 0));
+        targetUser.balance = mergedBal;
+        targetUser.bonus_balance = mergedBonus;
+        targetUser.phone = headerPhone;
+        if (phoneUser.role === "admin") targetUser.role = "admin";
+        setUnifiedUserBalance(targetUser, mergedBal);
+      } else if (!targetUser && phoneUser) {
+        targetUser = phoneUser;
+        if (user.id) gameState.users[user.id] = targetUser;
+      }
 
       // Special protection for Admin user
       if (user.id === "admin-1" || (user.username && user.username.toLowerCase() === "admin")) {
