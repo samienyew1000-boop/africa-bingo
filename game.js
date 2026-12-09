@@ -175,6 +175,7 @@ let roundWinnerName = "";
 let roundWinKind = "";
 let roundWinCardId = null;
 let walletState = { deposit: "Telebirr", withdraw: "Telebirr" };
+let withdrawableBalance = null;
 // The server owns room membership, counts, rounds, countdowns, and calls.
 // This map contains only the latest server snapshots used to render the UI.
 let serverRoomStates = {};
@@ -205,6 +206,7 @@ async function syncProfileWithServer() {
       // used as an authority for charging, refunds, or winnings.
       localStorage.setItem(BALANCE_KEY, String(balance));
     }
+    withdrawableBalance = typeof user.withdrawable_balance === "number" ? Number(user.withdrawable_balance) : balance;
 
     try {
       const txRes = await LuckyBingoAPI.apiRequest("/api/my-transactions");
@@ -4729,8 +4731,9 @@ function leaveGame() {
 function updateWalletBalances() {
   const panelBalance = $("panel-balance");
   const withdrawAvailable = $("withdraw-available");
+  const availToWithdraw = withdrawableBalance !== null ? Math.min(balance, withdrawableBalance) : balance;
   if (panelBalance) panelBalance.textContent = fmtBal(balance);
-  if (withdrawAvailable) withdrawAvailable.textContent = fmtBal(balance);
+  if (withdrawAvailable) withdrawAvailable.textContent = fmtBal(availToWithdraw);
 }
 
 function setWalletTab(tab) {
@@ -4984,7 +4987,7 @@ function handleDepositSubmit(event) {
         accountNumber: account.accountNumber,
       });
 
-      const bonus = amount >= 100 ? Math.floor(amount * 0.2) : 0;
+      const bonus = amount >= 100 ? Math.floor(amount * 0.1) : 0;
       showWalletFeedback(
         "deposit",
         `የተቀማጭ ጥያቄ ቁጥር ${txId} ተልኳል። የአስተዳዳሪ ማረጋገጫ ይጠብቃል። (Deposit request ${txId} was sent. Admin approval is required.)`
@@ -5033,9 +5036,13 @@ function handleWithdrawSubmit(event) {
     toast("MINIMUM 50 ETB", "lose");
     return;
   }
-  if (amount > balance) {
-    showWalletFeedback("withdraw", `You can withdraw up to ${fmtBal(balance)} ETB from your available balance.`, true);
-    toast("LOW BALANCE", "lose");
+  const availToWithdraw = withdrawableBalance !== null ? Math.min(balance, withdrawableBalance) : balance;
+  if (amount > availToWithdraw) {
+    const msg = amount <= balance
+      ? `ዲፖዚት የተደረገ ገንዘብ ሳይጫወቱበት ማውጣት አይቻልም! ማውጣት የሚችሉት: ${fmtBal(availToWithdraw)} ETB ብቻ ነው። (Deposited funds cannot be withdrawn without playing.)`
+      : `You can withdraw up to ${fmtBal(availToWithdraw)} ETB from your available balance.`;
+    showWalletFeedback("withdraw", msg, true);
+    toast("WITHDRAWAL RESTRICTED", "lose");
     return;
   }
 

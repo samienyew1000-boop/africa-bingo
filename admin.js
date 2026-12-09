@@ -755,7 +755,7 @@ function updateTransaction(id, nextStatus) {
     state.metrics.processedToday = (Number(state.metrics.processedToday) || 0) + amount;
 
     if (transaction.type === "deposit") {
-      const bonus = amount >= 100 ? Math.floor(amount * 0.2) : 0;
+      const bonus = amount >= 100 ? Math.floor(amount * 0.1) : 0;
       const totalCredit = amount + bonus;
       if (player) {
         player.balance = (Number(player.balance) || 0) + totalCredit;

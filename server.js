@@ -67,7 +67,7 @@ const DEFAULT_STATE = {
     countdown: 30,
     commissionRate: 20,
     minDeposit: 50,
-    depositBonus: 20,
+    depositBonus: 10,
     bonusThreshold: 100,
     startingBonus: 0,
     startingBonusEnabled: false,
@@ -1028,14 +1028,28 @@ class LiveBingoRoom {
       return { error: "Insufficient balance" };
     }
 
+    let lockedSpentDelta = 0;
     if (uRecord && costDelta !== 0) {
       uRecord.balance = Math.max(0, currentBal - costDelta);
+      if (costDelta > 0) {
+        const curLocked = Math.max(0, Number(uRecord.locked_deposit) || 0);
+        const usedLocked = Math.min(curLocked, costDelta);
+        uRecord.locked_deposit = Math.max(0, curLocked - usedLocked);
+        lockedSpentDelta = usedLocked;
+      } else if (costDelta < 0 && existingPlayer) {
+        const refundAmt = Math.abs(costDelta);
+        const prevSpent = Math.max(0, Number(existingPlayer.locked_spent) || 0);
+        const restoreLocked = Math.min(prevSpent, refundAmt);
+        uRecord.locked_deposit = Math.max(0, (Number(uRecord.locked_deposit) || 0) + restoreLocked);
+        lockedSpentDelta = -restoreLocked;
+      }
       saveGameState();
       updateSqliteUserBalance(user.id, uRecord.balance);
     }
 
     if (existingPlayer) {
       existingPlayer.card_ids = cleanCardIds;
+      existingPlayer.locked_spent = Math.max(0, (Number(existingPlayer.locked_spent) || 0) + lockedSpentDelta);
       existingPlayer.joined_at = new Date().toISOString();
     } else {
       this.players.push({
@@ -1043,6 +1057,7 @@ class LiveBingoRoom {
         username: user.username || "",
         first_name: user.name || `Player ${String(user.id).slice(-4)}`,
         card_ids: cleanCardIds,
+        locked_spent: Math.max(0, lockedSpentDelta),
         joined_at: new Date().toISOString(),
       });
     }
@@ -1067,6 +1082,11 @@ class LiveBingoRoom {
         const uRecord = gameState.users[userId];
         if (uRecord && refund > 0) {
           uRecord.balance = (uRecord.balance || 0) + refund;
+          const prevSpent = Math.max(0, Number(p.locked_spent) || 0);
+          const restoreLocked = Math.min(prevSpent, refund);
+          if (restoreLocked > 0) {
+            uRecord.locked_deposit = Math.max(0, (Number(uRecord.locked_deposit) || 0) + restoreLocked);
+          }
           saveGameState();
           updateSqliteUserBalance(userId, uRecord.balance);
         }
@@ -1503,6 +1523,13 @@ function getUserFromHeaders(req, body = null) {
   return { id: uid, username: uname, name };
 }
 
+function getWithdrawableBalance(u) {
+  if (!u) return 0;
+  const total = Math.max(0, Number(u.balance) || 0);
+  const locked = Math.max(0, Number(u.locked_deposit) || 0);
+  return Math.max(0, Math.round((total - locked) * 100) / 100);
+}
+
 function getReportsData(range = "last7days") {
   const now = new Date();
   let cutoff = 0;
@@ -1832,7 +1859,12 @@ const server = http.createServer(async (req, res) => {
         };
         saveGameState();
       }
-      return sendJson(res, gameState.users[user.id]);
+      const uObj = gameState.users[user.id];
+      return sendJson(res, {
+        ...uObj,
+        locked_deposit: Math.max(0, Number(uObj?.locked_deposit) || 0),
+        withdrawable_balance: getWithdrawableBalance(uObj),
+      });
     }
 
     // 1b. Mobile App Registration
@@ -2217,8 +2249,21 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, {
           ok: false,
           error: `ያለዎት ቀሪ ሂሳብ ${targetUser.balance} ETB ነው። ${amount} ETB ማውጣት አይቻልም። (Insufficient balance)`,
-          balance: targetUser.balance
+          balance: targetUser.balance,
+          withdrawable_balance: getWithdrawableBalance(targetUser),
         }, 400);
+      }
+
+      if (targetUser) {
+        const withdrawable = getWithdrawableBalance(targetUser);
+        if (withdrawable < amount) {
+          return sendJson(res, {
+            ok: false,
+            error: `ዲፖዚት የተደረገ ገንዘብ ሳይጫወቱበት ማውጣት አይቻልም! ማውጣት የሚችሉት (ከአሸነፉት): ${withdrawable} ETB ብቻ ነው። (Deposited funds cannot be withdrawn without playing. Withdrawable: ${withdrawable} ETB)`,
+            balance: targetUser.balance,
+            withdrawable_balance: withdrawable,
+          }, 400);
+        }
       }
 
       // Deduct from player balance immediately upon request
@@ -2266,7 +2311,8 @@ const server = http.createServer(async (req, res) => {
         ok: true,
         id: txId,
         status: "pending",
-        balance: targetUser ? targetUser.balance : 0
+        balance: targetUser ? targetUser.balance : 0,
+        withdrawable_balance: targetUser ? getWithdrawableBalance(targetUser) : 0,
       });
     }
 
@@ -2422,11 +2468,12 @@ const server = http.createServer(async (req, res) => {
           console.log(`[APPROVE] Created missing user record for ${finalUid} (${finalName})`);
         }
 
-        // DEPOSIT APPROVAL: Credit amount + 20% bonus
+        // DEPOSIT APPROVAL: Credit amount + 10% bonus (locked until wagered)
         if (action === "approve" && tx.type === "deposit") {
-          const bonus = tx.amount >= 100 ? Math.floor(tx.amount * 0.2) : 0;
+          const bonus = tx.amount >= 100 ? Math.floor(tx.amount * 0.1) : 0;
           const totalCredit = tx.amount + bonus;
           targetUser.balance = (Number(targetUser.balance) || 0) + totalCredit;
+          targetUser.locked_deposit = (Number(targetUser.locked_deposit) || 0) + totalCredit;
           targetUser.updated_at = new Date().toISOString();
           saveGameState();
           updateSqliteUserBalance(targetUser.id, targetUser.balance);
@@ -2440,7 +2487,7 @@ const server = http.createServer(async (req, res) => {
           if (targetUser.id && /^\d+$/.test(targetUser.id) && !String(targetUser.id).startsWith("09")) {
             telegramApi("sendMessage", {
               chat_id: targetUser.id,
-              text: `✅ *ተቀማጭ ገንዘብዎ ጸድቋል!*\n\n💰 *የተጨመረ:* \`${totalCredit} ETB\`${bonus > 0 ? ` (ከ20% ቦነስ \`${bonus} ETB\` ጋር)` : ""}\n💵 *አሁን ያለዎት ቀሪ ሂሳብ:* \`${targetUser.balance} ETB\`\n\nመልካም ጨዋታ! 🎰`,
+              text: `✅ *ተቀማጭ ገንዘብዎ ጸድቋል!*\n\n💰 *የተጨመረ:* \`${totalCredit} ETB\`${bonus > 0 ? ` (ከ10% ቦነስ \`${bonus} ETB\` ጋር)` : ""}\n💵 *አሁን ያለዎት ቀሪ ሂሳብ:* \`${targetUser.balance} ETB\`\n\nመልካም ጨዋታ! 🎰`,
               parse_mode: "Markdown",
             }).catch(() => {});
           }
@@ -2973,10 +3020,14 @@ async function startTelegramBot() {
               }
 
               const curBal = Number(targetUser?.balance || 0);
-              if (curBal < amount) {
+              const withdrawable = getWithdrawableBalance(targetUser);
+              if (withdrawable < amount) {
+                const msg = curBal >= amount
+                  ? `⛔ *ዲፖዚት የተደረገ ገንዘብ ሳይጫወቱበት ማውጣት አይቻልም!*\n\n💳 *ጠቅላላ ሂሳብ:* \`${curBal} ETB\`\n✅ *ሊወጣ የሚችል (ከአሸነፉት):* \`${withdrawable} ETB\``
+                  : `⛔ *ያለዎት ቀሪ ሂሳብ በቂ አይደለም!*\n\n💳 *ያለዎት ቀሪ ሂሳብ:* \`${curBal} ETB\``;
                 await telegramApi("sendMessage", {
                   chat_id: cqChatId,
-                  text: `⛔ *ያለዎት ቀሪ ሂሳብ በቂ አይደለም!*\n\n💳 *ያለዎት ቀሪ ሂሳብ:* \`${curBal} ETB\``,
+                  text: msg,
                   parse_mode: "Markdown",
                   reply_markup: MAIN_REPLY_KEYBOARD,
                 });
@@ -3167,11 +3218,15 @@ async function startTelegramBot() {
                 curUser = Object.values(gameState.users).find(u => String(u.id) === strChatId || (u.username && u.username.toLowerCase() === (uname || "").toLowerCase()));
               }
               const curBal = Number(curUser?.balance != null ? curUser.balance : 0);
+              const withdrawable = getWithdrawableBalance(curUser);
 
-              if (curBal < 50) {
+              if (withdrawable < 50) {
+                const reasonMsg = curBal >= 50
+                  ? `⚠️ *ዲፖዚት የተደረገ ገንዘብ ሳይጫወቱበት ማውጣት አይቻልም!*\n\nገንዘብ ለማውጣት በዲፖዚት ገንዘብዎ ቢንጎ መጫወት እና ማሸነፍ ይኖርብዎታል።`
+                  : `⚠️ *ይቅርታ! ገንዘብ ለማውጣት በቂ ቀሪ ሂሳብ የለዎትም። ለማውጣት ቢያንስ 50 ETB ሊኖርዎት ይገባል።*`;
                 await telegramApi("sendMessage", {
                   chat_id: chatId,
-                  text: `💸 *ገንዘብ ማውጣት (Withdraw)*\n\n💳 *አሁን ያለዎት ቀሪ ሂሳብ:* \`${curBal} ETB\`\n📌 *ዝቅተኛው ማውጣት የሚቻለው:* \`50 ETB\`\n\n⚠️ *ይቅርታ! ገንዘብ ለማውጣት በቂ ቀሪ ሂሳብ የለዎትም። ለማውጣት ቢያንስ 50 ETB ሊኖርዎት ይገባል።*\n\n🎲 ለመጫወት ከታች **🎮 Play Game** የሚለውን ይጫኑ!`,
+                  text: `💸 *ገንዘብ ማውጣት (Withdraw)*\n\n💳 *ጠቅላላ ቀሪ ሂሳብ:* \`${curBal} ETB\`\n✅ *ሊወጣ የሚችል (Withdrawable):* \`${withdrawable} ETB\`\n📌 *ዝቅተኛው ማውጣት የሚቻለው:* \`50 ETB\`\n\n${reasonMsg}\n\n🎲 ለመጫወት ከታች **🎮 Play Game** የሚለውን ይጫኑ!`,
                   parse_mode: "Markdown",
                   reply_markup: MAIN_REPLY_KEYBOARD,
                 });
@@ -3183,7 +3238,7 @@ async function startTelegramBot() {
 
                 await telegramApi("sendMessage", {
                   chat_id: chatId,
-                  text: `💸 *ገንዘብ ማውጣት (Withdraw)*\n\n💳 *አሁን ያለዎት ቀሪ ሂሳብ:* \`${curBal} ETB\`\n📌 *ዝቅተኛው ማውጣት የሚቻለው:* \`50 ETB\`\n\n💰 *ማውጣት የሚፈልጉትን የገንዘብ መጠን ያስገቡ (ለምሳሌ: 50, 100, 200):*`,
+                  text: `💸 *ገንዘብ ማውጣት (Withdraw)*\n\n💳 *ጠቅላላ ቀሪ ሂሳብ:* \`${curBal} ETB\`\n✅ *ሊወጣ የሚችል (Withdrawable):* \`${withdrawable} ETB\`\n📌 *ዝቅተኛው ማውጣት የሚቻለው:* \`50 ETB\`\n\n💰 *ማውጣት የሚፈልጉትን የገንዘብ መጠን ያስገቡ (ለምሳሌ: 50, 100, 200):*`,
                   parse_mode: "Markdown",
                   reply_markup: MAIN_REPLY_KEYBOARD,
                 });
@@ -3272,6 +3327,7 @@ async function startTelegramBot() {
                 curUser = Object.values(gameState.users).find(u => String(u.id) === strChatId || (u.username && u.username.toLowerCase() === (uname || "").toLowerCase()));
               }
               const curBal = Number(curUser?.balance != null ? curUser.balance : 0);
+              const withdrawable = getWithdrawableBalance(curUser);
 
               if (!wAmount || isNaN(wAmount) || wAmount <= 0) {
                 await telegramApi("sendMessage", {
@@ -3287,10 +3343,13 @@ async function startTelegramBot() {
                   parse_mode: "Markdown",
                   reply_markup: MAIN_REPLY_KEYBOARD,
                 });
-              } else if (wAmount > curBal) {
+              } else if (wAmount > withdrawable) {
+                const msg = wAmount <= curBal
+                  ? `⛔ *ዲፖዚት የተደረገ ገንዘብ ሳይጫወቱበት ማውጣት አይቻልም!*\n\n💳 *ጠቅላላ ሂሳብ:* \`${curBal} ETB\`\n✅ *ሊወጣ የሚችል (ከአሸነፉት):* \`${withdrawable} ETB\`\n💰 *እርስዎ የጠየቁት መጠን:* \`${wAmount} ETB\`\n\nእባክዎ \`${withdrawable} ETB\` ወይም ያነሰ መጠን ያስገቡ::`
+                  : `⛔ *ያለዎት ቀሪ ሂሳብ በቂ አይደለም!*\n\n💳 *ያለዎት ቀሪ ሂሳብ:* \`${curBal} ETB\`\n💰 *እርስዎ የጠየቁት መጠን:* \`${wAmount} ETB\`\n\nእባክዎ ካለዎት ቀሪ ሂሳብ እኩል ወይም ያነሰ መጠን ያስገቡ::`;
                 await telegramApi("sendMessage", {
                   chat_id: chatId,
-                  text: `⛔ *ያለዎት ቀሪ ሂሳብ በቂ አይደለም!*\n\n💳 *ያለዎት ቀሪ ሂሳብ:* \`${curBal} ETB\`\n💰 *እርስዎ የጠየቁት መጠን:* \`${wAmount} ETB\`\n\nእባክዎ ካለዎት ቀሪ ሂሳብ እኩል ወይም ያነሰ መጠን ያስገቡ::`,
+                  text: msg,
                   parse_mode: "Markdown",
                   reply_markup: MAIN_REPLY_KEYBOARD,
                 });
@@ -3334,10 +3393,14 @@ async function startTelegramBot() {
               }
 
               const curBal = Number(targetUser?.balance != null ? targetUser.balance : 0);
-              if (curBal < wAmount) {
+              const withdrawable = getWithdrawableBalance(targetUser);
+              if (withdrawable < wAmount) {
+                const msg = curBal >= wAmount
+                  ? `⛔ *ዲፖዚት የተደረገ ገንዘብ ሳይጫወቱበት ማውጣት አይቻልም!*\n\n💳 *ጠቅላላ ሂሳብ:* \`${curBal} ETB\`\n✅ *ሊወጣ የሚችል:* \`${withdrawable} ETB\``
+                  : `⛔ *ያለዎት ቀሪ ሂሳብ በቂ አይደለም!*\n\n💳 *ያለዎት ቀሪ ሂሳብ:* \`${curBal} ETB\`\n\nገንዘብ ማውጣት አልተቻለም።`;
                 await telegramApi("sendMessage", {
                   chat_id: chatId,
-                  text: `⛔ *ያለዎት ቀሪ ሂሳብ በቂ አይደለም!*\n\n💳 *ያለዎት ቀሪ ሂሳብ:* \`${curBal} ETB\`\n\nገንዘብ ማውጣት አልተቻለም።`,
+                  text: msg,
                   parse_mode: "Markdown",
                   reply_markup: MAIN_REPLY_KEYBOARD,
                 });

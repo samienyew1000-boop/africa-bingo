@@ -1114,7 +1114,7 @@ PAYMENT_METHODS: Dict[str, Dict[str, Any]] = {
         "account_name": "አደባባይ በእውቀት",
         "account_number": "0939030118",
         "min_amount": 50,
-        "bonus": "ከ 100 ETB በላይ 20% ተጨማሪ ቦነስ",
+        "bonus": "ከ 100 ETB በላይ 10% ተጨማሪ ቦነስ",
         "enabled": True,
     },
     "CBE Birr": {
@@ -1122,7 +1122,7 @@ PAYMENT_METHODS: Dict[str, Dict[str, Any]] = {
         "account_name": "አደባባይ በእውቀት",
         "account_number": "1000263032997",
         "min_amount": 50,
-        "bonus": "ከ 100 ETB በላይ 20% ተጨማሪ ቦነስ",
+        "bonus": "ከ 100 ETB በላይ 10% ተጨማሪ ቦነስ",
         "enabled": True,
     },
     "M-Pesa": {
@@ -1130,7 +1130,7 @@ PAYMENT_METHODS: Dict[str, Dict[str, Any]] = {
         "account_name": "Waliya Bingo M-Pesa",
         "account_number": "0700 000 000",
         "min_amount": 50,
-        "bonus": "ከ 100 ETB በላይ 20% ተጨማሪ ቦነስ",
+        "bonus": "ከ 100 ETB በላይ 10% ተጨማሪ ቦነስ",
         "enabled": False,  # Temporarily off as requested
     },
 }
