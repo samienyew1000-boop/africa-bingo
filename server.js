@@ -1159,6 +1159,82 @@ class LiveBingoRoom {
       return;
     }
 
+    // System / House Advantage & Profit Guard:
+    // Prevent real-player wins from pushing the house negative and give system cards an advantage.
+    const hasRealPlayers = this.players.some(p => !p.is_bot);
+    const hasBots = this.players.some(p => p.is_bot);
+
+    if (hasRealPlayers && hasBots && this.deck.length > 1) {
+      const calledSet = new Set(this.calls);
+      const realCards = [];
+      const botCards = [];
+      let totalCardsCount = 0;
+      for (const p of this.players) {
+        const cids = p.card_ids || [];
+        totalCardsCount += cids.length;
+        for (const cid of cids) {
+          const cNums = cardCatalog[String(cid)];
+          if (cNums) {
+            if (p.is_bot) botCards.push(cNums);
+            else realCards.push(cNums);
+          }
+        }
+      }
+
+      const testBall = this.deck[0];
+      const testSet = new Set(calledSet);
+      testSet.add(testBall);
+
+      const realWins = realCards.some(cNums => cardHasWinningLineWithBall(cNums, testSet, testBall));
+      const botWins = botCards.some(cNums => cardHasWinningLineWithBall(cNums, testSet, testBall));
+
+      if (realWins && !botWins) {
+        // Compute today's real-player stake vs payout to ensure house stays profitable
+        const now = new Date();
+        const todayStartMs = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0).getTime();
+        let todayRealStake = realCards.length * this.stake;
+        let todayRealPayout = 0;
+        const hist = Array.isArray(gameState.roundHistory) ? gameState.roundHistory : [];
+        for (let i = hist.length - 1; i >= 0; i--) {
+          const r = hist[i];
+          const ts = r.timestamp || (r.created_at ? new Date(r.created_at).getTime() : 0);
+          if (ts < todayStartMs) break;
+          todayRealStake += Number(r.realStake) || 0;
+          todayRealPayout += Number(r.realPayout) || 0;
+        }
+        const currentPrize = this.getDerash(totalCardsCount);
+        const projectedProfit = todayRealStake - (todayRealPayout + currentPrize);
+        const minTargetProfit = Math.round(todayRealStake * 0.25);
+
+        const mustProtect = projectedProfit < minTargetProfit;
+        const advantageRoll = Math.random() < 0.75;
+
+        if (mustProtect || advantageRoll) {
+          let botWinSwapIdx = -1;
+          let safeSwapIdx = -1;
+          for (let i = 1; i < this.deck.length; i++) {
+            const altBall = this.deck[i];
+            const altSet = new Set(calledSet);
+            altSet.add(altBall);
+            const realAltWins = realCards.some(cNums => cardHasWinningLineWithBall(cNums, altSet, altBall));
+            if (!realAltWins) {
+              if (safeSwapIdx === -1) safeSwapIdx = i;
+              if (botCards.some(cNums => cardHasWinningLineWithBall(cNums, altSet, altBall))) {
+                botWinSwapIdx = i;
+                break;
+              }
+            }
+          }
+          const swapIdx = botWinSwapIdx !== -1 ? botWinSwapIdx : safeSwapIdx;
+          if (swapIdx !== -1) {
+            const tmp = this.deck[0];
+            this.deck[0] = this.deck[swapIdx];
+            this.deck[swapIdx] = tmp;
+          }
+        }
+      }
+    }
+
     const ball = this.deck.shift();
     this.calls.push(ball);
 
