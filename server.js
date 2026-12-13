@@ -58,7 +58,7 @@ const MIME_TYPES = {
   ".ttf": "font/ttf",
 };
 
-// Initial state with 10 ETB default starting bonus
+// Initial state with 20 ETB default starting bonus
 const DEFAULT_STATE = {
   rooms: [
     { id: "10", stake: 10, name: "10 No 1", players: 0, status: "waiting", roundId: "#MB-101", prizePool: 0, called: [] },
@@ -69,8 +69,8 @@ const DEFAULT_STATE = {
     minDeposit: 50,
     depositBonus: 20,
     bonusThreshold: 100,
-    startingBonus: 0,
-    startingBonusEnabled: false,
+    startingBonus: 20,
+    startingBonusEnabled: true,
     depositTelebirrPhone: "0941434534",
     depositTelebirrName: "helen",
     depositCbeBirrPhone: "",
@@ -339,8 +339,8 @@ function loadGameState() {
         ...DEFAULT_STATE.settings,
         ...(fileData?.settings || {}),
         countdown: 60,
-        startingBonus: 0,
-        startingBonusEnabled: false,
+        startingBonus: fileData?.settings?.startingBonus != null && Number(fileData.settings.startingBonus) > 0 ? Number(fileData.settings.startingBonus) : 20,
+        startingBonusEnabled: fileData?.settings?.startingBonusEnabled !== false,
         depositTelebirrPhone: fileData?.settings?.depositTelebirrPhone || "0941434534",
         depositTelebirrName: fileData?.settings?.depositTelebirrName || "helen",
         depositCbeBirrPhone: fileData?.settings?.depositCbeBirrPhone || "",
@@ -2094,7 +2094,9 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (!targetUser) {
-        const bonus = Number(gameState.settings?.startingBonus != null && gameState.settings?.startingBonusEnabled ? gameState.settings.startingBonus : 0);
+        const bonusEnabled = gameState.settings?.startingBonusEnabled !== false;
+        const rawBonus = Number(gameState.settings?.startingBonus != null ? gameState.settings.startingBonus : 20);
+        const bonus = (headerPhone && bonusEnabled && rawBonus > 0) ? rawBonus : 0;
         targetUser = {
           id: user.id,
           username: user.username,
@@ -3440,15 +3442,34 @@ async function startTelegramBot() {
 
             // Handle shared contact registration
             if (msg && msg.contact && msg.contact.phone_number) {
+              if (msg.contact.user_id && String(msg.contact.user_id) !== String(chatId)) {
+                await telegramApi("sendMessage", {
+                  chat_id: chatId,
+                  text: `⚠️ እባክዎ የራስዎን ስልክ ቁጥር ብቻ ያጋሩ! ከስር ያለውን *"📱 ጨዋታ ለመጀመር ስልክዎን ያጋሩ"* የሚለውን ቁልፍ ይጫኑ።`,
+                  parse_mode: "Markdown",
+                  reply_markup: MAIN_REPLY_KEYBOARD,
+                });
+                continue;
+              }
               const phone = cleanPhone(msg.contact.phone_number);
               let curUser = findCanonicalUser(chatId);
               let phoneUser = findCanonicalUser(phone);
+
+              const bonusEnabled = gameState.settings?.startingBonusEnabled !== false;
+              const regBonusAmt = Number(gameState.settings?.startingBonus != null ? gameState.settings.startingBonus : 20);
+              const hadPhoneBefore = Boolean((curUser && cleanPhone(curUser.phone)) || phoneUser);
+              const alreadyClaimedBonus = Boolean(
+                (curUser && Number(curUser.bonus_claimed) === 1) ||
+                (phoneUser && Number(phoneUser.bonus_claimed) === 1)
+              );
+              const isFirstTimeBonus = !hadPhoneBefore && !alreadyClaimedBonus && bonusEnabled && regBonusAmt > 0;
 
               if (curUser && phoneUser && curUser !== phoneUser) {
                 const mergedBal = Math.max(Number(curUser.balance || 0), Number(phoneUser.balance || 0));
                 const mergedBonus = Math.max(Number(curUser.bonus_balance || 0), Number(phoneUser.bonus_balance || 0));
                 curUser.balance = mergedBal;
                 curUser.bonus_balance = mergedBonus;
+                if (Number(phoneUser.bonus_claimed) === 1) curUser.bonus_claimed = 1;
                 if (phoneUser.role === "admin") curUser.role = "admin";
               } else if (!curUser && phoneUser) {
                 curUser = phoneUser;
@@ -3460,6 +3481,8 @@ async function startTelegramBot() {
                   first_name: firstName,
                   phone: phone,
                   balance: 0,
+                  bonus_balance: 0,
+                  bonus_claimed: 0,
                   created_at: new Date().toISOString(),
                   source: "telegram",
                   is_verified: 1,
@@ -3467,6 +3490,28 @@ async function startTelegramBot() {
               }
               curUser.phone = phone;
               curUser.is_verified = 1;
+              if (isFirstTimeBonus) {
+                curUser.balance = (Number(curUser.balance) || 0) + regBonusAmt;
+                curUser.bonus_balance = (Number(curUser.bonus_balance) || 0) + regBonusAmt;
+                curUser.bonus_claimed = 1;
+                const bonusTxId = `BON-${Date.now().toString().slice(-6)}-${Math.floor(Math.random() * 900 + 100)}`;
+                const bonusTx = {
+                  id: bonusTxId,
+                  user_id: String(chatId),
+                  playerId: String(chatId),
+                  player: curUser.first_name || firstName,
+                  phone: phone,
+                  type: "bonus",
+                  method: "Registration Bonus",
+                  amount: regBonusAmt,
+                  requested: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+                  status: "approved",
+                  created_at: new Date().toISOString(),
+                };
+                if (!Array.isArray(gameState.transactions)) gameState.transactions = [];
+                gameState.transactions.unshift(bonusTx);
+                recordSqliteTransaction(bonusTxId, String(chatId), "bonus", "Registration Bonus", regBonusAmt, phone, "approved");
+              }
               setUnifiedUserBalance(curUser, curUser.balance);
               const uBal = Number(curUser.balance != null ? curUser.balance : 0);
               const updatedKb = getMainKeyboard(chatId, phone, firstName);
@@ -3483,9 +3528,13 @@ async function startTelegramBot() {
                 }).catch(() => {});
               } catch (_) {}
 
+              const welcomeAfterContact = isFirstTimeBonus
+                ? `🎉 *እንኳን ደስ አለዎት! የመጀመሪያ ምዝገባ ቦነስ አግኝተዋል!*\n\n✅ *ስልክ ቁጥርዎ በተሳካ ሁኔታ ተመዝግቧል!*\n📱 *ስልክ:* \`${phone}\`\n🎁 *የምዝገባ ቦነስ:* \`+${regBonusAmt} ETB\`\n💰 *አሁን ያለዎት ቀሪ ሂሳብ:* \`${uBal} ETB\`\n\nአሁን ጨዋታውን መጀመር ይችላሉ! ከስር *"🎮 Play Game"* የሚለውን ይጫኑ 👇`
+                : `✅ *ስልክ ቁጥርዎ በተሳካ ሁኔታ ተመዝግቧል!*\n📱 *ስልክ:* \`${phone}\`\n💰 *ቀሪ ሂሳብ:* \`${uBal} ETB\`\n\nአሁን ጨዋታውን መጀመር ይችላሉ! ከስር *"🎮 Play Game"* የሚለውን ይጫኑ 👇`;
+
               await telegramApi("sendMessage", {
                 chat_id: chatId,
-                text: `✅ *ስልክ ቁጥርዎ በተሳካ ሁኔታ ተመዝግቧል!*\n📱 *ስልክ:* \`${phone}\`\n💰 *ቀሪ ሂሳብ:* \`${uBal} ETB\`\n\nአሁን ጨዋታውን መጀመር ይችላሉ! ከስር *"🎮 Play Game"* የሚለውን ይጫኑ 👇`,
+                text: welcomeAfterContact,
                 parse_mode: "Markdown",
                 reply_markup: updatedKb,
               });
@@ -3556,6 +3605,8 @@ async function startTelegramBot() {
                     username: rawUname || uname,
                     first_name: firstName,
                     balance: 0,
+                    bonus_balance: 0,
+                    bonus_claimed: 0,
                     created_at: new Date().toISOString(),
                     source: "telegram",
                     is_verified: 1,
@@ -3563,9 +3614,14 @@ async function startTelegramBot() {
                   gameState.users[chatId] = userRecord;
                   saveGameState();
                 }
+                const bonusEnabled = gameState.settings?.startingBonusEnabled !== false;
+                const regBonusAmt = Number(gameState.settings?.startingBonus != null ? gameState.settings.startingBonus : 20);
+                const bonusLine = bonusEnabled && regBonusAmt > 0
+                  ? `\n🎁 *ለመጀመሪያ ጊዜ ሲመዘገቡ \`${regBonusAmt} ETB\` ነፃ ቦነስ ያገኛሉ!*`
+                  : "";
                 await telegramApi("sendMessage", {
                   chat_id: chatId,
-                  text: `👋 ሰላም *${firstName}*! ወደ *Mega Bingo* እንኳን በደህና መጡ! 🎲\n\n⚠️ *ጨዋታውን ለመጀመር ስልክ ቁጥርዎን ማጋራት ያስፈልጋል!*\n\nእባክዎ ከስር ያለውን *"📱 ጨዋታ ለመጀመር ስልክዎን ያጋሩ"* የሚለውን ቁልፍ በመጫን ስልክዎን ያጋሩ ወይም ስልክ ቁጥርዎን (ለምሳሌ \`09... / 07...\`) እዚህ ይጻፉልን።`,
+                  text: `👋 ሰላም *${firstName}*! ወደ *Mega Bingo* እንኳን በደህና መጡ! 🎲\n\n⚠️ *ጨዋታውን ለመጀመር ስልክ ቁጥርዎን ማጋራት ያስፈልጋል!*${bonusLine}\n\nእባክዎ ከስር ያለውን *"📱 ጨዋታ ለመጀመር ስልክዎን ያጋሩ (Share Phone to Play)"* የሚለውን ቁልፍ በመጫን ኮንታክትዎን ያጋሩ።`,
                   parse_mode: "Markdown",
                   reply_markup: MAIN_REPLY_KEYBOARD,
                 });
