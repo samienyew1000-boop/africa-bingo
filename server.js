@@ -1204,10 +1204,11 @@ class LiveBingoRoom {
         }
         const currentPrize = this.getDerash(totalCardsCount);
         const projectedProfit = todayRealStake - (todayRealPayout + currentPrize);
-        const minTargetProfit = Math.round(todayRealStake * 0.25);
+        // 70% to players (max payout), 30% minimum profit to system
+        const minTargetProfit = Math.round(todayRealStake * 0.30);
 
         const mustProtect = projectedProfit < minTargetProfit;
-        const advantageRoll = Math.random() < 0.75;
+        const advantageRoll = Math.random() < 0.30;
 
         if (mustProtect || advantageRoll) {
           let botWinSwapIdx = -1;
