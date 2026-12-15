@@ -3618,8 +3618,12 @@ body.is-game-active .lb-frame {
   overflow: hidden !important;
   display: flex !important;
   flex-direction: column !important;
-  padding-top: env(safe-area-inset-top, 0px) !important;
+  padding-top: calc(env(safe-area-inset-top, 0px) + var(--tg-safe-area-inset-top, 0px) + var(--tg-content-safe-area-inset-top, 0px)) !important;
   padding-bottom: 0 !important;
+}
+
+body.is-selection-active .lb-frame {
+  padding-top: calc(env(safe-area-inset-top, 0px) + var(--tg-safe-area-inset-top, 0px) + var(--tg-content-safe-area-inset-top, 0px)) !important;
 }
 
 body.is-game-active .lb-main {
@@ -8321,6 +8325,7 @@ body.is-lobby-active .lb-frame {
 #view-lobby.is-on {
   display: flex !important;
   padding: 16px 14px 85px 14px !important;
+  padding-top: calc(16px + env(safe-area-inset-top, 0px) + var(--tg-safe-area-inset-top, 0px) + var(--tg-content-safe-area-inset-top, 0px)) !important;
   background: #ceb3de !important;
   min-height: 100dvh;
   box-sizing: border-box;
