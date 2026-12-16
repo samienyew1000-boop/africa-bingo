@@ -12,7 +12,7 @@
     <meta name="apple-mobile-web-app-title" content="Mega Bingo" />
     <link rel="apple-touch-icon" href="assets/icon-192.png" />
     <link rel="icon" type="image/png" sizes="192x192" href="assets/icon-192.png" />
-    <link rel="stylesheet" href="style.css?v=20261216_01" />
+    <link rel="stylesheet" href="style.css?v=20261216_03" />
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
     <script>
       (function () {
@@ -1122,6 +1122,36 @@
           </div>
         </div>
 
+        <!-- LOW BALANCE MODAL: Deposit Reminder when balance < 10 ETB -->
+        <div id="low-balance-modal" class="lb-lowbal-overlay" hidden>
+          <div class="lb-lowbal-card" role="dialog" aria-modal="true" aria-labelledby="low-balance-title">
+            <button type="button" id="low-balance-close-btn" class="lb-lowbal-close" aria-label="Close">✕</button>
+            <div class="lb-lowbal-icon-wrap" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="#f87171" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"></path>
+                <path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"></path>
+              </svg>
+            </div>
+            <h3 id="low-balance-title" class="lb-lowbal-title">Low Balance</h3>
+            <p class="lb-lowbal-desc">
+              Your current balance is <strong id="low-balance-current-text">0 Birr</strong>. You need at least <span class="lb-lowbal-min">10 Birr</span> to play the cheapest game.
+            </p>
+            <div class="lb-lowbal-meter-box">
+              <div class="lb-lowbal-meter-row">
+                <span class="lb-lowbal-meter-lbl">CURRENT</span>
+                <strong id="low-balance-box-val" class="lb-lowbal-meter-val">0 Birr</strong>
+              </div>
+              <div class="lb-lowbal-progress-track">
+                <div id="low-balance-progress-fill" class="lb-lowbal-progress-fill" style="width: 4%;"></div>
+              </div>
+            </div>
+            <button type="button" id="low-balance-deposit-btn" class="lb-lowbal-cta">
+              Deposit Now <span aria-hidden="true">→</span>
+            </button>
+            <button type="button" id="low-balance-later-btn" class="lb-lowbal-later">Maybe Later</button>
+          </div>
+        </div>
+
         <!-- PHONE GATE MODAL: Required Phone Number Verification -->
         <div id="phone-gate-modal" hidden style="display:none; position:fixed; inset:0; z-index:999999; background:rgba(15,23,42,0.85); backdrop-filter:blur(8px); align-items:center; justify-content:center; padding:16px;">
           <div style="background:#ffffff; border-radius:20px; max-width:390px; width:100%; padding:26px 20px; box-shadow:0 25px 50px -12px rgba(0,0,0,0.4); text-align:center; font-family:inherit; animation:lbPopIn 0.25s cubic-bezier(0.16,1,0.3,1); position:relative;">
@@ -1304,6 +1334,6 @@
     <script src="card-data.js?v=20261118_07"></script>
     <script src="app-config.js?v=20261118_07"></script>
     <script src="api-client.js?v=20261216_02"></script>
-    <script src="game.js?v=20261216_02"></script>
+    <script src="game.js?v=20261216_03"></script>
   </body>
 </html>

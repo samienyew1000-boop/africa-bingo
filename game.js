@@ -180,6 +180,51 @@ let serverRoomStates = {};
 // =============================================================================
 // SERVER-SIDE SYNCHRONIZATION (CROSS-DEVICE SYNC)
 // =============================================================================
+let hasCheckedInitialLowBalance = false;
+let lowBalanceIntervalId = null;
+
+function showLowBalanceModal(force = false) {
+  const modal = $("low-balance-modal");
+  if (!modal) return;
+  const curBal = Number(balance) || 0;
+  if (curBal >= 10) {
+    modal.hidden = true;
+    return;
+  }
+  if (!force) {
+    const walletPanel = $("wallet-panel");
+    const phoneGate = $("phone-gate-modal");
+    if ((walletPanel && !walletPanel.hidden) || (phoneGate && !phoneGate.hidden) || playing) {
+      return;
+    }
+  }
+  const fmtVal = `${Math.floor(curBal) === curBal ? curBal : curBal.toFixed(2)} Birr`;
+  const curTextEl = $("low-balance-current-text");
+  const boxValEl = $("low-balance-box-val");
+  const fillEl = $("low-balance-progress-fill");
+  if (curTextEl) curTextEl.textContent = fmtVal;
+  if (boxValEl) boxValEl.textContent = fmtVal;
+  if (fillEl) {
+    const pct = Math.min(100, Math.max(4, Math.round((curBal / 10) * 100)));
+    fillEl.style.width = `${pct}%`;
+  }
+  modal.hidden = false;
+}
+
+function closeLowBalanceModal() {
+  const modal = $("low-balance-modal");
+  if (modal) modal.hidden = true;
+}
+
+function startLowBalanceReminderLoop() {
+  if (lowBalanceIntervalId) return;
+  lowBalanceIntervalId = setInterval(() => {
+    if (Number(balance) < 10) {
+      showLowBalanceModal(false);
+    }
+  }, 5 * 60 * 1000);
+}
+
 async function syncProfileWithServer() {
   if (typeof LuckyBingoAPI === "undefined") return;
   try {
@@ -202,6 +247,14 @@ async function syncProfileWithServer() {
       // Cache only the last server value for paint-time fallback. It is never
       // used as an authority for charging, refunds, or winnings.
       localStorage.setItem(BALANCE_KEY, String(balance));
+      if (balance >= 10) {
+        closeLowBalanceModal();
+      } else if (!hasCheckedInitialLowBalance) {
+        hasCheckedInitialLowBalance = true;
+        showLowBalanceModal(false);
+      }
+      hasCheckedInitialLowBalance = true;
+      startLowBalanceReminderLoop();
     }
 
     try {
@@ -5294,6 +5347,15 @@ function bind() {
     toast("GAME REFRESHED", "win");
   });
   $("game-wallet-trigger")?.addEventListener("click", () => openWallet("deposit"));
+  $("low-balance-close-btn")?.addEventListener("click", closeLowBalanceModal);
+  $("low-balance-later-btn")?.addEventListener("click", closeLowBalanceModal);
+  $("low-balance-deposit-btn")?.addEventListener("click", () => {
+    closeLowBalanceModal();
+    openWallet("deposit");
+  });
+  $("low-balance-modal")?.addEventListener("click", (e) => {
+    if (e.target === $("low-balance-modal")) closeLowBalanceModal();
+  });
   $("game-user-trigger")?.addEventListener("click", () => openMobilePanel("profile"));
   $("lobby-user-chip")?.addEventListener("click", () => {
     const isUserAdmin = checkIsUserAdmin();
