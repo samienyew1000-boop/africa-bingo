@@ -350,9 +350,13 @@ const LuckyBingoAPI = (() => {
 
     async function poll() {
       if (_roomPollId !== roomId) return;
-      const state = await getRoomState(roomId);
-      if (_roomPollId === roomId && _roomPollCallback) {
-        _roomPollCallback(state);
+      try {
+        const state = await getRoomState(roomId);
+        if (_roomPollId === roomId && _roomPollCallback) {
+          _roomPollCallback(state);
+        }
+      } catch (e) {
+        console.warn("[API] Room poll callback error:", e);
       }
       if (_roomPollId === roomId) {
         _roomPollTimer = setTimeout(poll, intervalMs);

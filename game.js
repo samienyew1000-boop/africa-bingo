@@ -1341,22 +1341,6 @@ function showView(name) {
     paintBoard();
     renderMineCards();
     updateGameSummary();
-
-    if (Array.isArray(sState.round_winners)) {
-      const rId = String(sState.round_id || "");
-      if (lastKnownRoundWinnerRoundId !== rId) {
-        lastKnownRoundWinnerRoundId = rId;
-        lastKnownRoundWinnerCount = 0;
-      }
-      if (sState.round_winners.length > lastKnownRoundWinnerCount) {
-        const newest = sState.round_winners[sState.round_winners.length - 1];
-        const tMax = Number(sState.target_winners || 4);
-        if (newest && views.game && views.game.classList.contains("is-on")) {
-          toast(`🏆 ${newest.name} ቢንጎ አለ! (${sState.round_winners.length}/${tMax})`, "win");
-        }
-        lastKnownRoundWinnerCount = sState.round_winners.length;
-      }
-    }
     updateAutoToggleUI();
     updateVoiceToggleUI();
   }
