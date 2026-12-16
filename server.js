@@ -1449,12 +1449,7 @@ class LiveBingoRoom {
     }
 
     if (!this.deck.length) {
-      if (this.roundWinners && this.roundWinners.length > 0) {
-        const lastBall = this.calls.length ? this.calls[this.calls.length - 1] : null;
-        this.endRoundWithWinners(this.roundWinners, lastBall);
-      } else {
-        this.endRoundNoWinner();
-      }
+      this.endRoundNoWinner();
       return;
     }
 
@@ -1462,53 +1457,79 @@ class LiveBingoRoom {
     const realCardsCount = this.players.filter(p => !p.is_bot).reduce((sum, p) => sum + (p.card_ids?.length || 0), 0);
     const targetWinners = this.getTargetWinnerCount(totalCards, realCardsCount);
 
-    // Fair draw by default; only apply gentle 2-day 20% house-margin guard if 48h payout exceeds 85% of 48h real stakes
+    const calledSetBefore = new Set(this.calls);
+    const getWinnersForBall = (candidateBall) => {
+      const testSet = new Set(calledSetBefore);
+      testSet.add(candidateBall);
+      const winners = [];
+      const seenUsers = new Set();
+      for (const p of this.players) {
+        const uid = String(p.user_id);
+        if (seenUsers.has(uid)) continue;
+        for (const cid of (p.card_ids || [])) {
+          const cNums = cardCatalog[String(cid)];
+          if (cNums && cardHasWinningLineWithBall(cNums, testSet, candidateBall)) {
+            seenUsers.add(uid);
+            winners.push({
+              userId: p.user_id,
+              username: p.username,
+              firstName: p.first_name || p.username || `Player ${uid.slice(-4)}`,
+              cardId: cid,
+              winKind: getCardWinningKind(cNums, testSet) || "2 መስመር",
+              isBot: Boolean(p.is_bot),
+            });
+            break;
+          }
+        }
+      }
+      return winners;
+    };
+
+    // 1. Check 2-day 20% house-margin guard (only triggers if 48h payout exceeds ~85% of 48h real stakes)
     const hasRealPlayers = realCardsCount > 0;
     const hasBots = this.players.some(p => p.is_bot);
+    let mustProtectMargin = false;
     if (hasRealPlayers && hasBots && this.deck.length > 1) {
       const { recentRealStake, recentRealPayout } = this.getTwoDayProfitWindow();
       const commPct = Number(gameState.settings?.commissionRate || 20);
-      const maxAllowedRatio = Math.max(0.50, Math.min(0.90, (100 - commPct + 5) / 100)); // ~0.85 for 20% commission
+      const maxAllowedRatio = Math.max(0.50, Math.min(0.90, (100 - commPct + 5) / 100));
       const currentRoundRealPot = realCardsCount * this.stake;
       const estPrizePerWinner = Math.floor(this.getDerash(totalCards) / Math.max(1, targetWinners));
-      const existingRealWinnersCount = (this.roundWinners || []).filter(w => !w.isBot).length;
-      const projectedPayout = recentRealPayout + (existingRealWinnersCount + 1) * estPrizePerWinner;
       const totalWindowStake = recentRealStake + currentRoundRealPot;
+      if (totalWindowStake >= 200 && (recentRealPayout + estPrizePerWinner) > totalWindowStake * maxAllowedRatio) {
+        mustProtectMargin = true;
+      }
+    }
 
-      if (totalWindowStake >= 200 && projectedPayout > totalWindowStake * maxAllowedRatio) {
-        const calledSet = new Set(this.calls);
-        const realCards = [];
-        const botCards = [];
-        for (const p of this.players) {
-          if (this.roundWinnerUserIds.has(String(p.user_id))) continue;
-          for (const cid of (p.card_ids || [])) {
-            const cNums = cardCatalog[String(cid)];
-            if (cNums) {
-              if (p.is_bot) botCards.push(cNums);
-              else realCards.push(cNums);
-            }
-          }
+    let firstBallWinners = getWinnersForBall(this.deck[0]);
+    const firstHasReal = firstBallWinners.some(w => !w.isBot);
+
+    if (mustProtectMargin && firstHasReal && this.deck.length > 1) {
+      for (let i = 1; i < this.deck.length; i++) {
+        const altWinners = getWinnersForBall(this.deck[i]);
+        if (!altWinners.some(w => !w.isBot)) {
+          const tmp = this.deck[0];
+          this.deck[0] = this.deck[i];
+          this.deck[i] = tmp;
+          firstBallWinners = altWinners;
+          break;
         }
-        const testBall = this.deck[0];
-        const testSet = new Set(calledSet);
-        testSet.add(testBall);
-        const realWins = realCards.some(cNums => cardHasWinningLineWithBall(cNums, testSet, testBall));
-        const botWins = botCards.some(cNums => cardHasWinningLineWithBall(cNums, testSet, testBall));
-        if (realWins && !botWins) {
-          let swapIdx = -1;
-          for (let i = 1; i < this.deck.length; i++) {
-            const altBall = this.deck[i];
-            const altSet = new Set(calledSet);
-            altSet.add(altBall);
-            if (!realCards.some(cNums => cardHasWinningLineWithBall(cNums, altSet, altBall))) {
-              swapIdx = i;
+      }
+    } else if (targetWinners > 1 && firstBallWinners.length === 1 && this.deck.length > 1) {
+      // If we want multiple winners (2-4) on the EXACT SAME ball, check if another ball yields 2..targetWinners simultaneous winners
+      for (let i = 1; i < Math.min(this.deck.length, 15); i++) {
+        const altWinners = getWinnersForBall(this.deck[i]);
+        if (altWinners.length >= 2 && altWinners.length <= targetWinners) {
+          const altHasReal = altWinners.some(w => !w.isBot);
+          // Never take away a real player's win; if first ball had a real winner, only swap if alt also has a real winner
+          if (!firstHasReal || altHasReal) {
+            if (!mustProtectMargin || !altHasReal) {
+              const tmp = this.deck[0];
+              this.deck[0] = this.deck[i];
+              this.deck[i] = tmp;
+              firstBallWinners = altWinners;
               break;
             }
-          }
-          if (swapIdx !== -1) {
-            const tmp = this.deck[0];
-            this.deck[0] = this.deck[swapIdx];
-            this.deck[swapIdx] = tmp;
           }
         }
       }
@@ -1518,16 +1539,18 @@ class LiveBingoRoom {
     this.calls.push(ball);
 
     const calledSet = new Set(this.calls);
+    const winningEntries = [];
+    const seenWinUsers = new Set();
 
-    // Collect newly-winning players on this ball (1 entry per unique player until targetWinners is reached)
+    // End immediately on the first winning ball so ALL winners share the EXACT SAME winning number!
     for (const player of this.players) {
       const uid = String(player.user_id);
-      if (this.roundWinnerUserIds.has(uid)) continue;
+      if (seenWinUsers.has(uid)) continue;
       for (const cardId of (player.card_ids || [])) {
         const cardNumbers = cardCatalog[String(cardId)];
         if (cardNumbers && cardHasWinningLineWithBall(cardNumbers, calledSet, ball)) {
-          this.roundWinnerUserIds.add(uid);
-          this.roundWinners.push({
+          seenWinUsers.add(uid);
+          winningEntries.push({
             userId: player.user_id,
             username: player.username,
             firstName: player.first_name || player.username || `Player ${uid.slice(-4)}`,
@@ -1538,11 +1561,10 @@ class LiveBingoRoom {
           break;
         }
       }
-      if (this.roundWinners.length >= targetWinners) break;
     }
 
-    if (this.roundWinners.length >= targetWinners || (this.roundWinners.length > 0 && this.deck.length === 0)) {
-      this.endRoundWithWinners(this.roundWinners, ball);
+    if (winningEntries.length > 0) {
+      this.endRoundWithWinners(winningEntries, ball);
       return;
     }
   }
@@ -1564,18 +1586,17 @@ class LiveBingoRoom {
       return { error: "Bingo not complete yet on the latest called number" };
     }
 
-    const totalCards = this.players.reduce((sum, p) => sum + (p.card_ids?.length || 0), 0);
-    const realCardsCount = this.players.filter(p => !p.is_bot).reduce((sum, p) => sum + (p.card_ids?.length || 0), 0);
-    const targetWinners = this.getTargetWinnerCount(totalCards, realCardsCount);
-
+    // Collect all players/cards that completed bingo on this exact call
+    const winningEntries = [];
+    const seenUsers = new Set();
     for (const p of this.players) {
       const uid = String(p.user_id);
-      if (this.roundWinnerUserIds.has(uid)) continue;
+      if (seenUsers.has(uid)) continue;
       for (const cid of (p.card_ids || [])) {
         const cNums = cardCatalog[String(cid)];
         if (cNums && cardHasWinningLineWithBall(cNums, calledSet, lastBall)) {
-          this.roundWinnerUserIds.add(uid);
-          this.roundWinners.push({
+          seenUsers.add(uid);
+          winningEntries.push({
             userId: p.user_id,
             username: p.username,
             firstName: p.first_name || p.username || `Player ${uid.slice(-4)}`,
@@ -1586,21 +1607,10 @@ class LiveBingoRoom {
           break;
         }
       }
-      if (this.roundWinners.length >= targetWinners) break;
     }
 
-    if (this.roundWinners.length >= targetWinners || this.players.length <= 1) {
-      this.endRoundWithWinners(this.roundWinners, lastBall);
-      return { ok: true, winners: this.roundWinners.map(w => w.firstName), prize: this.lastResult?.prize };
-    }
-
-    return {
-      ok: true,
-      pending_more_winners: true,
-      position: this.roundWinners.length,
-      target_winners: targetWinners,
-      winners: this.roundWinners.map(w => w.firstName),
-    };
+    this.endRoundWithWinners(winningEntries, lastBall);
+    return { ok: true, winners: winningEntries.map(w => w.firstName), prize: this.lastResult?.prize };
   }
 
   endRoundWithWinners(winningEntries, winningCall) {
