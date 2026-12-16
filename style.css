@@ -8342,7 +8342,30 @@ body.is-lobby-active .lb-frame {
   box-sizing: border-box;
 }
 
-/* 1. Top Welcome Card */
+/* Near-win 1-number-away pulse glow */
+.lb-cell.is-near-win {
+  background: linear-gradient(135deg, #fff7ed 0%, #ffedd5 100%) !important;
+  color: #c2410c !important;
+  border: 2px solid #f97316 !important;
+  font-weight: 900 !important;
+  animation: lbNearWinPulse 0.9s infinite ease-in-out;
+}
+@keyframes lbNearWinPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(249, 115, 22, 0.65); transform: scale(1); }
+  50% { box-shadow: 0 0 10px 3px rgba(249, 115, 22, 0.85); transform: scale(1.06); }
+}
+.lb-near-win-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #dc2626;
+  color: #fff;
+  font-size: 0.68rem;
+  font-weight: 800;
+  vertical-align: middle;
+  animation: lbNearWinPulse 0.9s infinite ease-in-out;
+}
 .wb-welcome-card {
   position: relative;
   background: linear-gradient(135deg, #7c0b8b 0%, #580a6b 100%);

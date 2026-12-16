@@ -581,6 +581,22 @@ function handleServerRoomState(sState) {
 
     updateGameSummary();
 
+    if (Array.isArray(sState.round_winners)) {
+      const rId = String(sState.round_id || "");
+      if (lastKnownRoundWinnerRoundId !== rId) {
+        lastKnownRoundWinnerRoundId = rId;
+        lastKnownRoundWinnerCount = 0;
+      }
+      if (sState.round_winners.length > lastKnownRoundWinnerCount) {
+        const newest = sState.round_winners[sState.round_winners.length - 1];
+        const tMax = Number(sState.target_winners || 4);
+        if (newest && views.game && views.game.classList.contains("is-on")) {
+          toast(`🏆 ${newest.name} ቢንጎ አለ! (${sState.round_winners.length}/${tMax})`, "win");
+        }
+        lastKnownRoundWinnerCount = sState.round_winners.length;
+      }
+    }
+
     if (playing && views.game && views.game.classList.contains("is-on") && Array.isArray(sState.calls)) {
       const newCalls = sState.calls.filter((n) => !called.includes(n));
       if (newCalls.length === 1) {
@@ -1325,6 +1341,22 @@ function showView(name) {
     paintBoard();
     renderMineCards();
     updateGameSummary();
+
+    if (Array.isArray(sState.round_winners)) {
+      const rId = String(sState.round_id || "");
+      if (lastKnownRoundWinnerRoundId !== rId) {
+        lastKnownRoundWinnerRoundId = rId;
+        lastKnownRoundWinnerCount = 0;
+      }
+      if (sState.round_winners.length > lastKnownRoundWinnerCount) {
+        const newest = sState.round_winners[sState.round_winners.length - 1];
+        const tMax = Number(sState.target_winners || 4);
+        if (newest && views.game && views.game.classList.contains("is-on")) {
+          toast(`🏆 ${newest.name} ቢንጎ አለ! (${sState.round_winners.length}/${tMax})`, "win");
+        }
+        lastKnownRoundWinnerCount = sState.round_winners.length;
+      }
+    }
     updateAutoToggleUI();
     updateVoiceToggleUI();
   }
@@ -4208,6 +4240,23 @@ function paintBoard() {
 
 let activeMineCardIndex = 0;
 
+let lastKnownRoundWinnerCount = 0;
+let lastKnownRoundWinnerRoundId = null;
+
+function getNearWinNumbers(card, hit) {
+  const near = new Set();
+  if (!card || !Array.isArray(card.cells)) return near;
+  for (const val of card.cells) {
+    if (val === "FREE" || hit.has(val)) continue;
+    const testHit = new Set(hit);
+    testHit.add(val);
+    if (bestWinKind(card, testHit)) {
+      near.add(val);
+    }
+  }
+  return near;
+}
+
 function renderMineCards() {
   const wrap = $("mine-cards");
   const emptyFrame = $("empty-cartela-frame");
@@ -4309,9 +4358,11 @@ function renderMineCards() {
       el.className = "lb-card";
       el.dataset.id = String(id);
 
+      const nearWinNums = autoMarkingEnabled ? getNearWinNumbers(card, hit) : new Set();
       const cardTitleText = isMulti ? `Card ${id}` : `Cartela #${id}`;
+      const nearBadge = nearWinNums.size > 0 ? `<span class="lb-near-win-badge">🔥 1 ቀረ!</span>` : "";
       el.innerHTML = `
-        <div class="lb-cartela-title">${cardTitleText}</div>
+        <div class="lb-cartela-title">${cardTitleText}${nearBadge}</div>
         <div class="lb-card-header-row" aria-hidden="true">
           <span class="lb-hdr-b">B</span>
           <span class="lb-hdr-i">I</span>
@@ -4337,6 +4388,8 @@ function renderMineCards() {
             if (autoMarkingEnabled && value === lastCalledNumber) {
               cell.classList.add("is-calling-blink");
             }
+          } else if (nearWinNums.has(value)) {
+            cell.classList.add("is-near-win");
           }
           // Per user request:
           // When Auto is OFF: give NO mark or hint at all ("minm milket sayset").
