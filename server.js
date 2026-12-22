@@ -583,6 +583,27 @@ function canUserWithdraw(user) {
   if (!user) {
     return { allowed: false, reason: "ተጠቃሚው አልተገኘም።" };
   }
+  const uid = String(user.id || "");
+  const uPhone = cleanPhone(user.phone || "");
+
+  // 1. Require at least 1 approved real deposit (>= 50 ETB) so bonus-only accounts cannot withdraw without depositing
+  let totalApprovedDeposit = 0;
+  for (const tx of (gameState.transactions || [])) {
+    if (!tx || tx.type !== "deposit" || tx.status !== "approved") continue;
+    const txUid = String(tx.user_id || "");
+    const txPhone = cleanPhone(tx.phone || "");
+    if ((uid && txUid === uid) || (uPhone && txPhone === uPhone)) {
+      totalApprovedDeposit += Number(tx.amount) || 0;
+    }
+  }
+  if (totalApprovedDeposit < 50 && !(Number(user.lastDepositAt) > 0)) {
+    return {
+      allowed: false,
+      reason: "ገንዘብ ለማውጣት ቢያንስ 1 ጊዜ (50 ETB ወይም ከዚያ በላይ) ዲፖዚት ማድረግ አለብዎት! በነፃ ቦነስ ብቻ ያሸነፉትን ያለ ዲፖዚት ማውጣት አይቻልም።",
+    };
+  }
+
+  // 2. Require winning at least 1 game since the last deposit
   if (user.wonSinceLastDeposit === false) {
     return {
       allowed: false,
@@ -592,10 +613,10 @@ function canUserWithdraw(user) {
   if (Number(user.gamesWon) > 0 || user.wonSinceLastDeposit === true) {
     return { allowed: true };
   }
-  const uid = String(user.id || "");
-  const uPhone = cleanPhone(user.phone || "");
   const hasHistoryWin = Array.isArray(gameState.roundHistory) && gameState.roundHistory.some((r) => {
-    const ids = Array.isArray(r.winnerIds) ? r.winnerIds.map(String) : [];
+    const ids = Array.isArray(r.winnerIds)
+      ? r.winnerIds.map(String)
+      : String(r.winnerId || "").split(",").map((s) => s.trim()).filter(Boolean);
     const details = Array.isArray(r.winnersDetail) ? r.winnersDetail : [];
     return (uid && ids.includes(uid)) ||
       (uPhone && ids.includes(uPhone)) ||
