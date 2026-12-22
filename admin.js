@@ -228,15 +228,11 @@ try {
 } catch (e) {}
 
 function loadState() {
-  let rawInitial = (typeof window !== "undefined" && Array.isArray(window.LUCKY_BINGO_PLAYERS) && window.LUCKY_BINGO_PLAYERS.length > 0)
-    ? window.LUCKY_BINGO_PLAYERS
-    : [];
-  if (!rawInitial.length) {
-    try {
-      const cached = JSON.parse(localStorage.getItem("lb_admin_cached_players") || "[]");
-      if (Array.isArray(cached) && cached.length > 0) rawInitial = cached;
-    } catch (e) {}
-  }
+  let rawInitial = [];
+  try {
+    const cached = JSON.parse(localStorage.getItem("lb_admin_cached_players") || "[]");
+    if (Array.isArray(cached) && cached.length > 0) rawInitial = cached;
+  } catch (e) {}
   const initialPlayers = rawInitial.length > 0
     ? rawInitial.map((p) => {
         const uid = String(p.userId || p.id).replace(/^TG-/, "");
@@ -880,7 +876,9 @@ function renderPlayers() {
   const total = state.players.length || state.metrics.totalPlayers || 0;
   const verified = state.players.filter((p) => p.verified).length || total;
   const blocked = state.players.filter((p) => p.status === "blocked").length;
-  const newMonth = state.metrics.newPlayers || total;
+  const thisMonth = new Date().toISOString().slice(0, 7);
+  const newMonthCount = state.players.filter((p) => String(p.joined || "").startsWith(thisMonth)).length;
+  const newMonth = newMonthCount > 0 ? newMonthCount : (state.metrics.newPlayers || total);
 
   if ($("player-total-count")) $("player-total-count").textContent = fmt(total);
   if ($("player-verified-count")) $("player-verified-count").textContent = fmt(verified);
