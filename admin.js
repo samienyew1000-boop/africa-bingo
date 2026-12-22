@@ -1710,8 +1710,11 @@ function adjustPlayerBalance(player) {
   openBalanceModal(player);
 }
 
+let isSavingBalanceTx = false;
+
 async function saveBalanceTransaction(event) {
   event.preventDefault();
+  if (isSavingBalanceTx) return;
   const id = $("balance-form-player-id")?.value;
   const amount = parseFloat($("balance-form-amount")?.value);
   let player = state.players.find((p) => String(p.id) === String(id));
@@ -1720,103 +1723,116 @@ async function saveBalanceTransaction(event) {
     alert("Please select a player or enter a phone number");
     return;
   }
-  if (!player) {
-    // If not in state.players yet, create temporary entry
-    player = {
-      id: id,
-      userId: id,
-      name: `Player ${id.slice(-4)}`,
-      phone: id,
-      rawPhone: id,
-      username: id,
-      balance: 0,
-      status: "active",
-      verified: true,
-      role: "player",
-    };
-    state.players.unshift(player);
-  }
-
-  if (!player) {
-    alert("Please select a player");
-    return;
-  }
   if (isNaN(amount) || amount <= 0) {
     alert("Please enter a valid amount greater than 0");
     return;
   }
 
-  const curBal = Number(player.balance || 0);
-  if (currentBalanceMode === "withdraw" && amount > curBal) {
-    if (!confirm(`Warning: Withdrawal amount (${amount} ETB) exceeds player balance (${curBal} ETB). Current balance will become 0. Proceed?`)) {
-      return;
-    }
+  isSavingBalanceTx = true;
+  const submitBtn = $("balance-form-submit-btn");
+  const prevBtnText = submitBtn ? submitBtn.textContent : "";
+  if (submitBtn) {
+    submitBtn.disabled = true;
+    submitBtn.textContent = "⏳ በመፈጸም ላይ...";
   }
 
-  const prevBal = curBal;
-  const newBal = currentBalanceMode === "deposit" ? prevBal + amount : Math.max(0, prevBal - amount);
-  player.balance = Math.round(newBal * 100) / 100;
+  try {
+    if (!player) {
+      // If not in state.players yet, create temporary entry
+      player = {
+        id: id,
+        userId: id,
+        name: `Player ${id.slice(-4)}`,
+        phone: id,
+        rawPhone: id,
+        username: id,
+        balance: 0,
+        status: "active",
+        verified: true,
+        role: "player",
+      };
+      state.players.unshift(player);
+    }
 
-  addActivity(
-    `${currentBalanceMode === "deposit" ? "Deposited +" : "Withdrew -"}${amount.toFixed(2)} ETB for ${player.name} (${player.phone || player.id})`,
-    "finance",
-    "💰"
-  );
-
-  // Record transaction locally in state.transactions
-  const nowTs = Date.now();
-  const txId = `${currentBalanceMode === "deposit" ? "DEP" : "WTH"}-${nowTs.toString().slice(-6)}-${Math.floor(Math.random() * 900 + 100)}`;
-  const newTx = {
-    id: txId,
-    playerId: player.id,
-    userId: player.id,
-    user_id: player.id,
-    player: player.name || `Player ${String(player.id).slice(-4)}`,
-    phone: player.phone && player.phone !== "—" ? player.phone : (player.rawPhone || "—"),
-    type: currentBalanceMode,
-    method: "Admin Manual",
-    amount: amount,
-    requested: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-    date: new Date().toISOString(),
-    status: "approved",
-    approved_at: nowTs,
-    processed_timestamp: nowTs,
-    timestamp: nowTs,
-  };
-  if (!Array.isArray(state.transactions)) state.transactions = [];
-  state.transactions.unshift(newTx);
-
-  const targetUid = String(player.userId || player.id);
-  if (typeof LuckyBingoAPI !== "undefined" && LuckyBingoAPI.updateAdminUser) {
-    try {
-      const res = await LuckyBingoAPI.updateAdminUser(targetUid, {
-        action: currentBalanceMode,
-        amount: amount,
-        balance: player.balance,
-        phone: player.phone || player.rawPhone || targetUid,
-      });
-      if (res && res.error) {
-        showToast("Error updating on server: " + res.error);
-      } else if (res && res.user) {
-        player.balance = Number(res.user.balance) || player.balance;
-        if (res.transaction && res.transaction.id) {
-          newTx.id = res.transaction.id;
-        }
+    const curBal = Number(player.balance || 0);
+    if (currentBalanceMode === "withdraw" && amount > curBal) {
+      if (!confirm(`Warning: Withdrawal amount (${amount} ETB) exceeds player balance (${curBal} ETB). Current balance will become 0. Proceed?`)) {
+        return;
       }
-    } catch (err) {
-      console.error("Failed to update user balance on server:", err);
+    }
+
+    const prevBal = curBal;
+    const newBal = currentBalanceMode === "deposit" ? prevBal + amount : Math.max(0, prevBal - amount);
+    player.balance = Math.round(newBal * 100) / 100;
+
+    addActivity(
+      `${currentBalanceMode === "deposit" ? "Deposited +" : "Withdrew -"}${amount.toFixed(2)} ETB for ${player.name} (${player.phone || player.id})`,
+      "finance",
+      "💰"
+    );
+
+    // Record transaction locally in state.transactions
+    const nowTs = Date.now();
+    const txId = `${currentBalanceMode === "deposit" ? "DEP" : "WTH"}-${nowTs.toString().slice(-6)}-${Math.floor(Math.random() * 900 + 100)}`;
+    const newTx = {
+      id: txId,
+      playerId: player.id,
+      userId: player.id,
+      user_id: player.id,
+      player: player.name || `Player ${String(player.id).slice(-4)}`,
+      phone: player.phone && player.phone !== "—" ? player.phone : (player.rawPhone || "—"),
+      type: currentBalanceMode,
+      method: "Admin Manual",
+      amount: amount,
+      requested: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      date: new Date().toISOString(),
+      status: "approved",
+      approved_at: nowTs,
+      processed_timestamp: nowTs,
+      timestamp: nowTs,
+    };
+    if (!Array.isArray(state.transactions)) state.transactions = [];
+    state.transactions.unshift(newTx);
+
+    const targetUid = String(player.userId || player.id);
+    if (typeof LuckyBingoAPI !== "undefined" && LuckyBingoAPI.updateAdminUser) {
+      try {
+        const res = await LuckyBingoAPI.updateAdminUser(targetUid, {
+          action: currentBalanceMode,
+          amount: amount,
+          balance: player.balance,
+          phone: player.phone || player.rawPhone || targetUid,
+          request_id: txId,
+        });
+        if (res && res.error) {
+          showToast("Error updating on server: " + res.error);
+        } else if (res && res.user) {
+          player.balance = Number(res.user.balance) || player.balance;
+          if (res.transaction && res.transaction.id) {
+            newTx.id = res.transaction.id;
+          }
+        }
+      } catch (err) {
+        console.error("Failed to update user balance on server:", err);
+      }
+    }
+
+    saveState();
+    closeModal("balance-modal");
+    renderAll();
+    renderTransactions();
+    renderFinanceSummary();
+    renderReports();
+    renderDashboard();
+    populateBalanceModalPlayers();
+    showToast(`✅ ${currentBalanceMode === "deposit" ? "ተቀማጭ" : "ወጪ"} ${amount.toFixed(2)} ETB በተሳካ ሁኔታ ተከናውኗል! (${player.name})`);
+  } finally {
+    isSavingBalanceTx = false;
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.textContent = prevBtnText || (currentBalanceMode === "deposit" ? "✅ Confirm Deposit (ገንዘብ አስገባ)" : "✅ Confirm Withdraw (ገንዘብ ቀንስ)");
     }
   }
-
-  saveState();
-  closeModal("balance-modal");
-  renderAll();
-  renderTransactions();
-  renderFinanceSummary();
-  renderReports();
-  renderDashboard();
-  populateBalanceModalPlayers();
-  showToast(`✅ ${currentBalanceMode === "deposit" ? "ተቀማጭ" : "ወጪ"} ${amount.toFixed(2)} ETB በተሳካ ሁኔታ ተከናውኗል! (${player.name})`);
 }
 
 function openPhoneModal(player) {

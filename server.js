@@ -3062,18 +3062,34 @@ const server = http.createServer(async (req, res) => {
       let txRecord = null;
 
       if ((isDeposit || isWithdraw) && !isNaN(actionAmt) && actionAmt > 0) {
+        const nowTs = Date.now();
+        const reqId = String(body.request_id || "").trim();
+        const recentDup = (gameState.transactions || []).find((t) => {
+          if (!t) return false;
+          if (reqId && t.request_id && t.request_id === reqId) return true;
+          const tTs = Number(t.timestamp || t.approved_at || 0);
+          return (nowTs - tTs) >= 0 && (nowTs - tTs) < 10000 &&
+            String(t.user_id) === String(targetUser.id) &&
+            t.type === (isDeposit ? "deposit" : "withdraw") &&
+            Number(t.amount) === actionAmt &&
+            t.method === "Admin Manual";
+        });
+        if (recentDup) {
+          return sendJson(res, { ok: true, duplicate_ignored: true, user: targetUser, transaction: recentDup });
+        }
+
         const prevBal = Number(targetUser.balance || 0);
         const newBal = isDeposit ? (prevBal + actionAmt) : Math.max(0, prevBal - actionAmt);
         if (isDeposit) {
           targetUser.wonSinceLastDeposit = false;
-          targetUser.lastDepositAt = Date.now();
+          targetUser.lastDepositAt = nowTs;
         }
         setUnifiedUserBalance(targetUser, newBal);
 
-        const nowTs = Date.now();
         const txId = `${isDeposit ? "DEP" : "WTH"}-${nowTs.toString().slice(-6)}-${Math.floor(Math.random() * 900 + 100)}`;
         txRecord = {
           id: txId,
+          request_id: reqId || undefined,
           user_id: String(targetUser.id),
           playerId: String(targetUser.id),
           player: targetUser.first_name || targetUser.name || `Player ${String(targetUser.id).slice(-4)}`,
