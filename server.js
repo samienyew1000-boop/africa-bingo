@@ -1271,6 +1271,22 @@ class LiveBingoRoom {
     return { recentRealStake, recentRealPayout };
   }
 
+  getTodayProfitWindow() {
+    const nowSec = Date.now() / 1000;
+    const eatOffset = 3 * 3600;
+    const todayStartMs = (Math.floor((nowSec + eatOffset) / 86400) * 86400 - eatOffset) * 1000;
+    let todayRealStake = 0;
+    let todayRealPayout = 0;
+    for (const r of (gameState.roundHistory || [])) {
+      const ts = Number(r.timestamp || (r.created_at ? new Date(r.created_at).getTime() : 0));
+      if (ts >= todayStartMs) {
+        todayRealStake += Number(r.realStake || 0);
+        todayRealPayout += Number(r.realPayout || 0);
+      }
+    }
+    return { todayRealStake, todayRealPayout };
+  }
+
   get currentPattern() {
     return BINGO_PATTERNS[this.patternIndex % BINGO_PATTERNS.length];
   }
@@ -1513,18 +1529,24 @@ class LiveBingoRoom {
       return winners;
     };
 
-    // 1. Check 2-day 20% house-margin guard (only triggers if 48h payout exceeds ~85% of 48h real stakes)
+    // 1. Check Today (EAT) AND 2-day 20% house-margin guard
     const hasRealPlayers = realCardsCount > 0;
     const hasBots = this.players.some(p => p.is_bot);
     let mustProtectMargin = false;
     if (hasRealPlayers && hasBots && this.deck.length > 1) {
       const { recentRealStake, recentRealPayout } = this.getTwoDayProfitWindow();
+      const { todayRealStake, todayRealPayout } = this.getTodayProfitWindow();
       const commPct = Number(gameState.settings?.commissionRate || 20);
-      const maxAllowedRatio = Math.max(0.50, Math.min(0.90, (100 - commPct + 5) / 100));
+      const maxAllowedRatio = Math.max(0.50, Math.min(0.85, (100 - commPct) / 100)); // 0.80 for 20% commission
       const currentRoundRealPot = realCardsCount * this.stake;
       const estPrizePerWinner = Math.floor(this.getDerash(totalCards) / Math.max(1, targetWinners));
       const totalWindowStake = recentRealStake + currentRoundRealPot;
-      if (totalWindowStake >= 200 && (recentRealPayout + estPrizePerWinner) > totalWindowStake * maxAllowedRatio) {
+      const totalTodayStake = todayRealStake + currentRoundRealPot;
+
+      if (
+        (totalWindowStake >= 200 && (recentRealPayout + estPrizePerWinner) > totalWindowStake * maxAllowedRatio) ||
+        (totalTodayStake >= 200 && (todayRealPayout + estPrizePerWinner) > totalTodayStake * maxAllowedRatio)
+      ) {
         mustProtectMargin = true;
       }
     }
