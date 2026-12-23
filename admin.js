@@ -2517,7 +2517,7 @@ function _startAdminDataPoll() {
       state.reports = data.reports;
       renderReports();
     }
-  }, 1500);
+  }, 5000);
 }
 
 function initialise() {

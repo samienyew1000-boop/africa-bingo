@@ -2754,23 +2754,36 @@ const server = http.createServer(async (req, res) => {
 
     // 4. Admin Overview (Live feed of rooms, transactions, players, settings, reports)
     if (pathname === "/api/admin/overview") {
-      syncFromSQLite();
-      const pendingCount = gameState.transactions.filter((t) => t.status === "pending").length;
-      const approvedTotal = gameState.transactions
-        .filter((t) => t.status === "approved" || t.status === "completed")
-        .reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
-
-      const seenCanonical = new Set();
-      const usersList = [];
-      for (const u of Object.values(gameState.users || {})) {
-        if (!u) continue;
-        const canonical = findCanonicalUser(u.id) || u;
-        const identityKey = cleanPhone(canonical.phone) || String(canonical.id);
-        if (!seenCanonical.has(identityKey)) {
-          seenCanonical.add(identityKey);
-          usersList.push(canonical);
+      const pendingTx = [];
+      const otherTx = [];
+      let approvedTotal = 0;
+      for (const t of (gameState.transactions || [])) {
+        if (!t) continue;
+        if (t.status === "pending") {
+          pendingTx.push(t);
+        } else {
+          if (otherTx.length < 350) otherTx.push(t);
+          if (t.status === "approved" || t.status === "completed") {
+            approvedTotal += Number(t.amount) || 0;
+          }
         }
       }
+      const pendingCount = pendingTx.length;
+      const recentTransactions = pendingTx.concat(otherTx);
+
+      const byIdentity = new Map();
+      for (const u of Object.values(gameState.users || {})) {
+        if (!u) continue;
+        const p = cleanPhone(u.phone || u.phone_number);
+        const identityKey = p || String(u.id);
+        const existing = byIdentity.get(identityKey);
+        if (!existing) {
+          byIdentity.set(identityKey, u);
+        } else if ((Number(u.balance) || 0) > (Number(existing.balance) || 0)) {
+          byIdentity.set(identityKey, u);
+        }
+      }
+      const usersList = Array.from(byIdentity.values());
 
       usersList.sort((a, b) => {
         const aScore = (a.phone ? 2 : 0) + (a.password ? 1 : 0) + (a.source === "telegram" ? 1 : 0);
@@ -2795,7 +2808,7 @@ const server = http.createServer(async (req, res) => {
         rooms: roomsOverview,
         users: usersList,
         players: usersList,
-        transactions: gameState.transactions,
+        transactions: recentTransactions,
         metrics: {
           totalPlayers: totalPlayers,
           verifiedPlayers: verifiedPlayers,
