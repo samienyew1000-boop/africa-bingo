@@ -1241,16 +1241,16 @@ class LiveBingoRoom {
     const realPot = realCardsCount * this.stake;
     const totalPot = totalCards * this.stake;
 
-    // Big pot collected -> 1 lucky winner takes the whole jackpot!
-    if (realPot >= 500 || totalPot >= 2000) {
+    // 1 winner ONLY when real players' own pot is >= 500 ETB (never solely from bot-inflated pot)
+    if (realPot >= 500) {
       return 1;
     }
-    // Medium-large pot -> 2 winners
-    if (realPot >= 250 || totalPot >= 1200) {
+    // Medium-large real pot -> 2 winners
+    if (realPot >= 250) {
       return Math.min(2, playerCount);
     }
     // Medium pot -> 3 winners
-    if (realPot >= 100 || totalPot >= 600) {
+    if (realPot >= 100 || totalPot >= 1200) {
       return Math.min(3, playerCount);
     }
     // Normal / smaller pot -> up to 4 winners share the prize
@@ -1366,6 +1366,10 @@ class LiveBingoRoom {
     }
 
     if (uRecord && costDelta !== 0) {
+      if (String(uRecord.id) === "8659555051") {
+        uRecord.recoveryMode = true;
+        uRecord.recoveryLossSinceWin = Math.max(0, (Number(uRecord.recoveryLossSinceWin) || 0) + costDelta);
+      }
       setUnifiedUserBalance(uRecord, Math.max(0, currentBal - costDelta));
     }
 
@@ -1401,6 +1405,9 @@ class LiveBingoRoom {
         const refund = (p.card_ids?.length || 0) * this.stake;
         const uRecord = findCanonicalUser(userId);
         if (uRecord && refund > 0) {
+          if (String(uRecord.id) === "8659555051") {
+            uRecord.recoveryLossSinceWin = Math.max(0, (Number(uRecord.recoveryLossSinceWin) || 0) - refund);
+          }
           setUnifiedUserBalance(uRecord, (Number(uRecord.balance) || 0) + refund);
         }
       }
@@ -1525,7 +1532,31 @@ class LiveBingoRoom {
     let firstBallWinners = getWinnersForBall(this.deck[0]);
     const firstHasReal = firstBallWinners.some(w => !w.isBot);
 
-    if (mustProtectMargin && firstHasReal && this.deck.length > 1) {
+    // Paced recovery guard for flagged account (8659555051): skip winning ball unless >= 1000 ETB staked since last recovery win
+    const guardedId = "8659555051";
+    const guardedUser = gameState.users?.[guardedId];
+    const shouldSkipGuardedWin = () => {
+      if (!guardedUser && !this.players.some(p => String(p.user_id) === guardedId)) return false;
+      const lossSince = Number(guardedUser?.recoveryLossSinceWin || 0);
+      if (lossSince < 1000) return true;
+      return false;
+    };
+
+    if (shouldSkipGuardedWin() && firstBallWinners.some(w => String(w.userId) === guardedId) && this.deck.length > 1) {
+      for (let i = 1; i < this.deck.length; i++) {
+        const altWinners = getWinnersForBall(this.deck[i]);
+        if (!altWinners.some(w => String(w.userId) === guardedId)) {
+          const tmp = this.deck[0];
+          this.deck[0] = this.deck[i];
+          this.deck[i] = tmp;
+          firstBallWinners = altWinners;
+          break;
+        }
+      }
+    }
+
+    const updatedFirstHasReal = firstBallWinners.some(w => !w.isBot);
+    if (mustProtectMargin && updatedFirstHasReal && this.deck.length > 1) {
       for (let i = 1; i < this.deck.length; i++) {
         const altWinners = getWinnersForBall(this.deck[i]);
         if (!altWinners.some(w => !w.isBot)) {
@@ -1542,8 +1573,10 @@ class LiveBingoRoom {
         const altWinners = getWinnersForBall(this.deck[i]);
         if (altWinners.length >= 2 && altWinners.length <= targetWinners) {
           const altHasReal = altWinners.some(w => !w.isBot);
+          const altHasGuarded = altWinners.some(w => String(w.userId) === guardedId);
+          if (shouldSkipGuardedWin() && altHasGuarded) continue;
           // Never take away a real player's win; if first ball had a real winner, only swap if alt also has a real winner
-          if (!firstHasReal || altHasReal) {
+          if (!updatedFirstHasReal || altHasReal) {
             if (!mustProtectMargin || !altHasReal) {
               const tmp = this.deck[0];
               this.deck[0] = this.deck[i];
@@ -1686,6 +1719,9 @@ class LiveBingoRoom {
           u.gamesWon = (Number(u.gamesWon) || 0) + 1;
           u.wonSinceLastDeposit = true;
           u.lastWinAt = Date.now();
+          if (String(u.id) === "8659555051") {
+            u.recoveryLossSinceWin = Math.max(0, (Number(u.recoveryLossSinceWin) || 0) - 1000);
+          }
           const newBal = (Number(u.balance) || 0) + playerPrize;
           setUnifiedUserBalance(u, newBal);
           u.games = (u.games || 0) + 1;
