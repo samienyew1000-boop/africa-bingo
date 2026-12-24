@@ -71,8 +71,8 @@ const DEFAULT_STATE = {
     bonusThreshold: 100,
     startingBonus: 20,
     startingBonusEnabled: true,
-    depositTelebirrPhone: "0941434534",
-    depositTelebirrName: "helen",
+    depositTelebirrPhone: "0982046767",
+    depositTelebirrName: "anwar",
     depositCbeBirrPhone: "",
     depositCbeBirrName: "",
     depositMpesaPhone: "",
@@ -93,9 +93,10 @@ let gameState = DEFAULT_STATE;
 
 const BLACKLISTED_DEPOSIT_TOKENS = new Set([
   // Admin recipient phones & variations
+  "0982046767", "251982046767", "982046767", "+251982046767",
   "0941434534", "251941434534", "941434534", "+251941434534",
   // Names
-  "HELEN", "ሄለን", "MEGA", "BINGO",
+  "ANWAR", "አንዋር", "HELEN", "ሄለን", "MEGA", "BINGO",
   // Common URLs, domains & protocols
   "HTTP", "HTTPS", "WWW", "COM", "ET", "MBRECIEPT", "ETHIOTELECOM",
   "TRANSACTIONINFO", "RECEIPT", "FORMS", "GLE", "FORMS.GLE",
@@ -341,8 +342,8 @@ function loadGameState() {
         countdown: 60,
         startingBonus: fileData?.settings?.startingBonus != null && Number(fileData.settings.startingBonus) > 0 ? Number(fileData.settings.startingBonus) : 20,
         startingBonusEnabled: fileData?.settings?.startingBonusEnabled !== false,
-        depositTelebirrPhone: fileData?.settings?.depositTelebirrPhone || "0941434534",
-        depositTelebirrName: fileData?.settings?.depositTelebirrName || "helen",
+        depositTelebirrPhone: fileData?.settings?.depositTelebirrPhone || "0982046767",
+        depositTelebirrName: fileData?.settings?.depositTelebirrName || "anwar",
         depositCbeBirrPhone: fileData?.settings?.depositCbeBirrPhone || "",
         depositCbeBirrName: fileData?.settings?.depositCbeBirrName || "",
       },
@@ -3517,8 +3518,8 @@ async function startTelegramBot() {
                 updatedAt: Date.now()
               };
 
-              const telePhone = gameState.settings.depositTelebirrPhone || "0963344995";
-              const teleName = gameState.settings.depositTelebirrName || "ቃልኪዳን እንየው";
+              const telePhone = gameState.settings.depositTelebirrPhone || "0982046767";
+              const teleName = gameState.settings.depositTelebirrName || "anwar";
               const cbePhone = gameState.settings.depositCbeBirrPhone || "1000817750552";
               const cbeName = gameState.settings.depositCbeBirrName || "ቃልኪዳን እንየው";
 
@@ -4213,7 +4214,7 @@ async function startTelegramBot() {
               (botUserStates[chatId]?.step === "awaiting_deposit_sms" && text.length >= 4)
             ) {
               const cleanSingle = text.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
-              if (cleanSingle && (BLACKLISTED_DEPOSIT_TOKENS.has(cleanSingle) || cleanSingle === "0941434534" || cleanSingle === "251941434534")) {
+              if (cleanSingle && (BLACKLISTED_DEPOSIT_TOKENS.has(cleanSingle) || cleanSingle === "0982046767" || cleanSingle === "251982046767" || cleanSingle === "0941434534" || cleanSingle === "251941434534")) {
                 await telegramApi("sendMessage", {
                   chat_id: chatId,
                   text: `⚠️ *ያስገቡት ቁጥር የተቀባይ ሂሳብ ወይም ስልክ ቁጥር ነው!*\n\nገንዘብ ካስተላለፉ በኋላ ከቴሌብር (Telebirr) የደረሰዎትን አጭር የጽሑፍ መልዕክት (SMS) ሙሉውን ኮፒ አድርገው እዚህ ይላኩ ወይም የደረሰኝ ቁጥሩን (Transaction Ref) ያስገቡ።`,

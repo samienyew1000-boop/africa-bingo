@@ -1,5 +1,5 @@
 // Mega Bingo Service Worker
-const CACHE_NAME = "mega-bingo-v20261223_01";
+const CACHE_NAME = "mega-bingo-v20261224_01";
 const STATIC_ASSETS = [
   "./",
   "./index.html",

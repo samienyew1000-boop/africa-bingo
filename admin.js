@@ -111,8 +111,8 @@ const DEFAULT_SETTINGS = {
   transactionAlerts: true,
   largeWithdrawal: true,
   timeout: "60",
-  depositTelebirrPhone: "0941434534",
-  depositTelebirrName: "helen",
+  depositTelebirrPhone: "0982046767",
+  depositTelebirrName: "anwar",
   depositCbeBirrPhone: "",
   depositCbeBirrName: "",
   depositMpesaPhone: "",
@@ -301,8 +301,8 @@ function saveSettings() {
   localStorage.setItem(ADMIN_SETTINGS_KEY, JSON.stringify(settings));
   window.LUCKY_BINGO_PAYMENT_METHODS = {
     Telebirr: {
-      accountName: settings.depositTelebirrName || "helen",
-      accountNumber: settings.depositTelebirrPhone || "0941434534",
+      accountName: settings.depositTelebirrName || "anwar",
+      accountNumber: settings.depositTelebirrPhone || "0982046767",
     },
     "CBE Birr": {
       accountName: settings.depositCbeBirrName || "",

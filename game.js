@@ -45,7 +45,7 @@ const MIN_WALLET_AMOUNT = 50;
 const PLAYER_ID = "LB-PLAYER";
 const PLAYER_NAME = "Mega Bingo Player";
 const PAYMENT_METHODS = Object.freeze({
-  Telebirr: { accountName: "helen", accountNumber: "0941434534" },
+  Telebirr: { accountName: "anwar", accountNumber: "0982046767" },
 });
 
 const ROOMS = [
@@ -4894,20 +4894,20 @@ function getDepositPaymentAccount(method) {
   try {
     const adminSettings = JSON.parse(localStorage.getItem(ADMIN_SETTINGS_KEY) || "{}");
     return {
-      accountName: adminSettings.depositTelebirrName || "helen",
-      accountNumber: adminSettings.depositTelebirrPhone || "0941434534",
+      accountName: adminSettings.depositTelebirrName || "anwar",
+      accountNumber: adminSettings.depositTelebirrPhone || "0982046767",
     };
   } catch (e) {}
 
   if (window.LUCKY_BINGO_PAYMENT_METHODS && window.LUCKY_BINGO_PAYMENT_METHODS.Telebirr) {
     const pm = window.LUCKY_BINGO_PAYMENT_METHODS.Telebirr;
     return {
-      accountName: pm.account_name || pm.accountName || "helen",
-      accountNumber: pm.account_number || pm.accountNumber || "0941434534",
+      accountName: pm.account_name || pm.accountName || "anwar",
+      accountNumber: pm.account_number || pm.accountNumber || "0982046767",
     };
   }
 
-  return PAYMENT_METHODS.Telebirr || { accountName: "helen", accountNumber: "0941434534" };
+  return PAYMENT_METHODS.Telebirr || { accountName: "anwar", accountNumber: "0982046767" };
 }
 
 function updateDepositAccount() {
